@@ -1,9 +1,11 @@
 // Astro dev 的真实 Swup 页面旅程：确保 updateHead 后公共与新页样式仍生效。
 // 运行：先 pnpm dev -- --port 4324，再设置 NICE_BOOKS_BASE_URL 并执行本脚本。
 import { chromium } from "playwright";
+import { proveSwupNavigation } from "./lib/browser-proof.mjs";
 
-const base =
-	process.env.NICE_BOOKS_BASE_URL ?? "http://127.0.0.1:4324/nice-books/";
+const base = new URL(
+	process.env.NICE_BOOKS_BASE_URL ?? "http://127.0.0.1:4324/nice-books/",
+);
 const browser = await chromium.launch({ headless: true });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 const errors = [];
@@ -19,8 +21,21 @@ function check(name, ok, detail = "") {
 	return Boolean(ok);
 }
 
+async function checkSwupNavigation(name, expectedPage) {
+	try {
+		const proof = await proveSwupNavigation(page, {
+			...expectedPage,
+			timeout: 10000,
+		});
+		check(name, true, JSON.stringify(proof));
+	} catch (error) {
+		check(name, false, error.message);
+		throw error;
+	}
+}
+
 try {
-	const response = await page.goto(base, { waitUntil: "domcontentloaded" });
+	const response = await page.goto(base.href, { waitUntil: "domcontentloaded" });
 	await page.waitForSelector("#nb-today-shuffle", { timeout: 10000 });
 	const before = await page.evaluate(() => {
 		const body = getComputedStyle(document.body);
@@ -38,9 +53,11 @@ try {
 		before.headerBorderStyle === "double" &&
 		before.headerBorderWidth === "3px", JSON.stringify({ status: response?.status(), before }));
 
-	await page.click('header a[href="/nice-books/archive/"]');
-	await page.waitForURL((url) => url.pathname === "/nice-books/archive/", {
-		timeout: 10000,
+	await checkSwupNavigation("dev 首页到书库经 Swup 同文档切换", {
+		action: () => page.click('header a[href="/nice-books/archive/"]'),
+		url: new URL("archive/", base).href,
+		selector: "#nb-books-main h1",
+		text: "书库",
 	});
 	await page.waitForFunction(() =>
 		document.querySelector("#nb-result-line")?.textContent?.includes("共 "),
@@ -83,11 +100,11 @@ try {
 		JSON.stringify({ before, after }),
 	);
 
-	await page.goBack();
-	await page.waitForURL((url) => url.pathname === "/nice-books/", {
-		timeout: 10000,
+	await checkSwupNavigation("dev 书库后退经 Swup 同文档返回首页", {
+		action: () => page.goBack({ waitUntil: "domcontentloaded" }),
+		url: base.href,
+		selector: "#nb-today-shuffle",
 	});
-	await page.waitForSelector("#nb-today-shuffle", { timeout: 10000 });
 	const returned = await page.evaluate(() => ({
 		backgroundColor: getComputedStyle(document.body).backgroundColor,
 		headerBorderStyle: getComputedStyle(document.querySelector("header"))

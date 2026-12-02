@@ -3,6 +3,7 @@
 // 覆盖：首页随机契约、换一换 loading/去重、推荐组整组替换、reduced-motion。
 // 台子（check / console+pageerror 采集 / 汇总）来自 scripts/lib/smoke-harness.mjs，本文件只写判据。
 // NICE_BOOKS_BASE_URL 传的是**完整页面地址**（默认含 /nice-books/），不是站点根。
+import { proveSwupNavigation } from "./lib/browser-proof.mjs";
 import { makeHarness } from "./lib/smoke-harness.mjs";
 
 // 外部 CDN（jsDelivr 字体）在本机网络下可能被重置：单列统计，不计 FAIL；
@@ -24,6 +25,33 @@ function heroId() {
 		const m = el?.getAttribute("href")?.match(/\/nice-books\/(\d+)\//);
 		return m ? m[1] : null;
 	});
+}
+
+async function runSwupStep(name, navigate) {
+	try {
+		return await navigate();
+	} catch (error) {
+		check(name, false, error?.message ?? String(error));
+		throw error;
+	}
+}
+
+async function openFirstArchiveBook(page) {
+	const link = page.locator("#nb-archive-grid li > a").first();
+	const href = await link.getAttribute("href");
+	const title = (await link.locator("h3").textContent())?.trim();
+	if (!href || !title) throw new Error("书库首张书卡缺少详情链接或书名");
+	const destination = {
+		url: new URL(href, baseUrl).href,
+		selector: "article h1",
+		text: title,
+		timeout: 8000,
+	};
+	await proveSwupNavigation(page, {
+		action: () => link.click(),
+		...destination,
+	});
+	return destination;
 }
 
 let page;
@@ -48,6 +76,7 @@ function collectRequests(page) {
 	});
 }
 
+let completed = false;
 try {
 	const context = await browser.newContext({
 		viewport: { width: 1280, height: 900 },
@@ -357,6 +386,12 @@ try {
 
 	// --- 书库 /nice-books/archive/ ---
 	const archiveUrl = new URL("/nice-books/archive/", baseUrl).href;
+	const archiveDestination = {
+		url: archiveUrl,
+		selector: "#nb-books-main h1",
+		text: "书库",
+		timeout: 10000,
+	};
 	await page.goto(archiveUrl, { waitUntil: "domcontentloaded" });
 	await page.waitForSelector("#nb-archive-grid li", { timeout: 15000 });
 
@@ -900,38 +935,21 @@ try {
 		`status=${resp404?.status()}`,
 	);
 
-	// --- swup 切页链路（主提示词 §39）---
+	// --- Swup 切页链路（主提示词 §39）---
 	await page.goto(archiveUrl, { waitUntil: "domcontentloaded" });
 	await page.waitForSelector("#nb-archive-grid li", { timeout: 15000 });
-	await page.evaluate(() => {
-		window.__nbMarker = "alive"; // 整页刷新会丢失此标记
-	});
-	// loadOnIdle：swup 在页面空闲后才初始化（@swup/astro 默认行为，与主站一致）；
-	// 等待就绪再断言，超时即真问题。未就绪窗口内点击链接无害降级为整页加载。
-	await page
-		.waitForFunction(() => typeof window.swup !== "undefined", null, {
-			timeout: 10000,
-		})
-		.catch(() => {});
-	check(
-		"swup 全局实例在 books 页面就绪",
-		await page.evaluate(() => typeof window.swup !== "undefined"),
+	const openDetailStep = "书库→详情经 Swup 显示所选书籍";
+	const firstDetail = await runSwupStep(openDetailStep, () =>
+		openFirstArchiveBook(page),
 	);
+	check(openDetailStep, true, firstDetail.text);
 
-	await page.click("#nb-archive-grid li a");
-	await page.waitForURL(/\/nice-books\/\d+\//, { timeout: 8000 });
-	await page.waitForSelector("article h1", { timeout: 8000 });
-	check(
-		"书库→详情经 swup（无整页刷新）",
-		await page.evaluate(() => window.__nbMarker === "alive"),
+	await runSwupStep("详情→书库经 Swup 切页", () =>
+		proveSwupNavigation(page, {
+			action: () => page.click('header a[href="/nice-books/archive/"]'),
+			...archiveDestination,
+		}),
 	);
-	check(
-		"详情内容已被 swup 替换",
-		(await page.textContent("article h1"))?.length > 0,
-	);
-
-	await page.click('a[href="/nice-books/archive/"]');
-	await page.waitForURL(/\/nice-books\/archive\//, { timeout: 8000 });
 	await page.waitForSelector("#nb-archive-grid li", { timeout: 8000 });
 	await page.fill("#nb-search-input", "鲁迅");
 	await page.waitForFunction(
@@ -947,13 +965,14 @@ try {
 		(await page.locator("#nb-archive-grid li").count()) >= 1,
 	);
 
-	await page.goBack();
-	await page.waitForURL(/\/nice-books\/\d+\//, { timeout: 8000 });
-	await page.waitForSelector("article h1", { timeout: 8000 });
-	check(
-		"浏览器后退经 swup 恢复详情",
-		await page.evaluate(() => window.__nbMarker === "alive"),
+	const backToDetailStep = "浏览器后退经 Swup 恢复详情";
+	await runSwupStep(backToDetailStep, () =>
+		proveSwupNavigation(page, {
+			action: () => page.goBack({ waitUntil: "domcontentloaded" }),
+			...firstDetail,
+		}),
 	);
+	check(backToDetailStep, true, firstDetail.text);
 
 	// 重复进入后换一换无重复绑定（计数应严格 +1）
 	await page.goto(new URL("/nice-books/", baseUrl).href, {
@@ -976,8 +995,12 @@ try {
 		waitUntil: "domcontentloaded",
 	});
 	await page.waitForSelector("#nb-hero .nb-book3d", { timeout: 15000 });
-	await page.click('header a[href="/nice-books/archive/"]');
-	await page.waitForURL(/archive/, { timeout: 8000 });
+	await runSwupStep("首页经 Swup 进入书库", () =>
+		proveSwupNavigation(page, {
+			action: () => page.click('header a[href="/nice-books/archive/"]'),
+			...archiveDestination,
+		}),
+	);
 	await page.waitForSelector("#nb-archive-grid li", { timeout: 10000 });
 	check(
 		"swup 首次进入书库即渲染书目（共享 main.ts 入口）",
@@ -1019,11 +1042,16 @@ try {
 		"搜索按钮立即过滤",
 		(await page.locator("#nb-archive-grid li").count()) === 1,
 	);
-	// 搜索后 goBack 链路（replaceState 不得抹掉 swup history state）
-	await page.click("#nb-archive-grid li a");
-	await page.waitForURL(/nice-books\/\d+\//, { timeout: 8000 });
-	await page.waitForSelector("article h1", { timeout: 8000 });
-	await page.goBack();
+	// 搜索写入查询参数，后退仍按 Swup 原有历史记录回到未筛选的书库地址。
+	await runSwupStep("筛选后书库→详情经 Swup 切页", () =>
+		openFirstArchiveBook(page),
+	);
+	await runSwupStep("搜索后 goBack 经 Swup 返回书库", () =>
+		proveSwupNavigation(page, {
+			action: () => page.goBack({ waitUntil: "domcontentloaded" }),
+			...archiveDestination,
+		}),
+	);
 	await page.waitForSelector("#nb-archive-grid li", { timeout: 10000 });
 	check(
 		"搜索后 goBack 回书库仍渲染书目",
@@ -1033,10 +1061,12 @@ try {
 	console.log(
 		`外部 CDN 失败 ${externalFailures.length} 项（jsDelivr 字体，本机网络抖动，不计 FAIL）`,
 	);
+	completed = true;
 } finally {
+	const { total, failed } = harness.summary();
+	console.log(
+		`\n${total - failed.length}/${total} checks passed${completed ? "" : " (stopped early)"}`,
+	);
+	if (failed.length > 0) process.exitCode = 1;
 	await browser.close();
 }
-
-const { total, failed } = harness.summary();
-console.log(`\n${total - failed.length}/${total} checks passed`);
-process.exit(failed.length > 0 ? 1 : 0);

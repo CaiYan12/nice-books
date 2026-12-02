@@ -21,6 +21,7 @@
 - 命令名与实现以 `package.json` 的 `scripts` 为真源，包管理器及版本从该文件读取，解析结果以 `pnpm-lock.yaml` 为准。运行条件、预览方式及 `NICE_BOOKS_BASE_URL` 的完整目录地址见 README。
 - 代码改动按影响运行 `pnpm check`、`pnpm build`、`pnpm verify:pages-artifact`，其中 build 包含单测。客户端、视觉或生命周期改动再选用 README 对应的 smoke、设计、几何、404 或 dev Swup 浏览器检查。
 - 纯文档改动检查 UTF-8、格式、路径、链接及 `git diff --check`。报告明确区分本轮执行与历史记录，书目数、用例数、页面数和依赖版本通过实际文件与命令输出复核。
+- 修改浏览器验收工具或验证 Swup、字体、404 错误分类时，先读 [浏览器验收工具](docs/browser-verification.md)，复用页面就绪与文档身份判据，并运行工具回归及实际页面旅程。
 - 本地迁移与浏览器证据入口为 [migration-acceptance.md](docs/migration-acceptance.md)，整改记录为 [review-acceptance.md](docs/review-acceptance.md)。本机 `output/` 被忽略，跨检出查证先用提交内摘要，再按需读取原始日志与账本。
 - 发布相关工作先读 [pages-deployment.md](docs/pages-deployment.md)、[t3-acceptance.md](docs/t3-acceptance.md) 和实际 [pages.yml](.github/workflows/pages.yml)。线上验收关联目标 SHA、部署运行和生效产物，记录自然字体及 Pages 404 的实际结果。
 

@@ -1,0 +1,221 @@
+import assert from "node:assert/strict";
+
+export async function waitForPage(
+	page,
+	{ url, selector, text, timeout = 30000 },
+) {
+	await page.waitForURL(url, { waitUntil: "domcontentloaded", timeout });
+	await page.locator(selector).waitFor({ state: "visible", timeout });
+	if (text !== undefined) {
+		await page.waitForFunction(
+			({ selector, text }) =>
+				document.querySelector(selector)?.textContent?.trim() === text,
+			{ selector, text },
+			{ timeout },
+		);
+	}
+}
+
+export async function proveSwupNavigation(
+	page,
+	{ action, url, selector, text, timeout = 30000 },
+) {
+	const expectedUrl = new URL(url, page.url()).href;
+	await page.waitForFunction(
+		() => typeof window.swup?.hooks?.on === "function",
+		null,
+		{ timeout },
+	);
+	const before = await page.evaluate(() => {
+		const state = (window.__niceBooksBrowserProof ??= {
+			id: crypto.randomUUID(),
+			visits: 0,
+		});
+		if (state.observedSwup !== window.swup) {
+			window.swup.hooks.on("visit:end", ({ to }) => {
+				state.completedUrl = new URL(
+					to.url + (to.hash ?? ""),
+					location.href,
+				).href;
+				state.visits += 1;
+			});
+			state.observedSwup = window.swup;
+		}
+		return {
+			id: state.id,
+			visits: state.visits,
+			timeOrigin: performance.timeOrigin,
+		};
+	});
+	const documentRequests = [];
+	const documentResponses = [];
+	const onRequest = (request) => {
+		if (request.resourceType() === "document")
+			documentRequests.push(request.url());
+	};
+	const onResponse = (response) => {
+		if (response.request().resourceType() === "document") {
+			documentResponses.push({
+				url: response.url(),
+				status: response.status(),
+			});
+		}
+	};
+	page.on("request", onRequest);
+	page.on("response", onResponse);
+	try {
+		await action();
+		const snapshot = await page.waitForFunction(
+			({ before, expectedUrl, selector, text }) => {
+				const state = window.__niceBooksBrowserProof;
+				const current = {
+					id: state?.id,
+					visits: state?.visits,
+					timeOrigin: performance.timeOrigin,
+					url: location.href,
+					title: document.title,
+				};
+				// A replaced document cannot finish the old document's visit.
+				if (current.id !== before.id || current.timeOrigin !== before.timeOrigin) {
+					return current;
+				}
+				if (
+					state.visits <= before.visits ||
+					state.completedUrl !== expectedUrl ||
+					current.url !== expectedUrl
+				) {
+					return false;
+				}
+				const [target, duplicate] = document.querySelectorAll(selector);
+				if (
+					duplicate ||
+					!target?.checkVisibility() ||
+					getComputedStyle(target).visibility !== "visible" ||
+					(text !== undefined && target.textContent.trim() !== text)
+				) {
+					return false;
+				}
+				const { width, height } = target.getBoundingClientRect();
+				return width > 0 && height > 0 ? current : false;
+			},
+			{ before, expectedUrl, selector, text },
+			{ timeout },
+		);
+		const after = await snapshot.jsonValue().finally(() => snapshot.dispose());
+		assert.equal(
+			after.id,
+			before.id,
+			"Swup navigation replaced the document",
+		);
+		assert.equal(
+			after.timeOrigin,
+			before.timeOrigin,
+			"Swup navigation reset timeOrigin",
+		);
+		assert.equal(
+			documentRequests.length,
+			0,
+			"Swup navigation requested a new document",
+		);
+		return { before, after, documentRequests, documentResponses };
+	} finally {
+		page.off("request", onRequest);
+		page.off("response", onResponse);
+	}
+}
+
+// Exceptions belong to the caller and match the complete URL, status and resource type.
+export function observeErrors(page, expectedHttpErrors = []) {
+	const http = [];
+	const consoleErrors = [];
+	const pageErrors = [];
+	const requestFailures = [];
+	page.on("response", (response) => {
+		if (response.status() < 400) return;
+		const entry = {
+			url: response.url(),
+			status: response.status(),
+			resourceType: response.request().resourceType(),
+		};
+		entry.expected = expectedHttpErrors.some(
+			(rule) =>
+				rule.url === entry.url &&
+				rule.status === entry.status &&
+				rule.resourceType === entry.resourceType,
+		);
+		http.push(entry);
+	});
+	page.on("console", (message) => {
+		if (message.type() === "error")
+			consoleErrors.push({
+				text: message.text(),
+				url: message.location().url,
+			});
+	});
+	page.on("pageerror", (error) => pageErrors.push(error.message));
+	page.on("requestfailed", (request) =>
+		requestFailures.push({
+			url: request.url(),
+			error: request.failure()?.errorText,
+		}),
+	);
+	return {
+		snapshot() {
+			const consoles = consoleErrors.map((entry) => ({
+				...entry,
+				expected: http.some(
+					(response) =>
+						response.expected &&
+						response.url === entry.url &&
+						new RegExp(
+							`^Failed to load resource: the server responded with a status of ${response.status} \\(.*\\)$`,
+						).test(entry.text),
+				),
+			}));
+			return {
+				http,
+				consoleErrors: consoles,
+				pageErrors,
+				requestFailures,
+				ok:
+					http.every((entry) => entry.expected) &&
+					consoles.every((entry) => entry.expected) &&
+					pageErrors.length === 0 &&
+					requestFailures.length === 0,
+			};
+		},
+	};
+}
+
+export async function readRenderedFonts(page, selector, timeout = 30000) {
+	const locator = page.locator(selector);
+	await locator.waitFor({ state: "visible", timeout });
+	assert.ok(
+		(await locator.textContent())?.trim(),
+		`Font sample has no text: ${selector}`,
+	);
+	await page.waitForFunction(() => document.fonts.status === "loaded", null, {
+		timeout,
+	});
+	const session = await page.context().newCDPSession(page);
+	try {
+		await session.send("DOM.enable");
+		await session.send("CSS.enable");
+		const { root } = await session.send("DOM.getDocument");
+		const { nodeId } = await session.send("DOM.querySelector", {
+			nodeId: root.nodeId,
+			selector,
+		});
+		assert.ok(nodeId, `Font sample disappeared: ${selector}`);
+		const { fonts } = await session.send("CSS.getPlatformFontsForNode", {
+			nodeId,
+		});
+		assert.ok(
+			fonts.some((font) => font.glyphCount > 0),
+			`No rendered glyphs: ${selector}`,
+		);
+		return { selector, text: (await locator.textContent()).trim(), fonts };
+	} finally {
+		await session.detach();
+	}
+}

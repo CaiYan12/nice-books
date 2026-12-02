@@ -14,6 +14,8 @@ Nice Books 是独立构建的静态 Astro 项目。公开根路径为 `/nice-boo
 
 ## 本地运行与验证
 
+Windows 安装依赖后可双击 [start.bat](start.bat)，启动后访问本机的 `/nice-books/`。
+
 本项目锁定 pnpm `10.26.2`；Astro、Swup、Tailwind、字体与测试依赖均从迁移快照的锁文件解析，并在 `package.json` 中固定到对应版本。
 
 ```powershell
@@ -54,7 +56,9 @@ pnpm capture:nice-books-baseline
 
 独立项目的审查整改与本地 CSS/字体对照结果见 [`docs/review-acceptance.md`](docs/review-acceptance.md)。
 
-开发服务器另用一个终端运行 `pnpm dev -- --port 4324`，然后在验收终端设置 `NICE_BOOKS_BASE_URL='http://localhost:4324/nice-books/'` 并执行 `pnpm qa:nice-books-dev-swup`，检查 dev 下的 Swup 切页、公共样式与后退恢复。
+页面就绪、Swup 文档身份、实际字体与错误分类的可复用验收命令为 `pnpm qa:nice-books-browser`，探针回归命令为 `pnpm test:browser-tools`。本地预览、线上运行和 JSON 报告读取方式见 [浏览器验收工具](docs/browser-verification.md)。
+
+开发服务器另用一个终端运行 `pnpm dev -- --port 4324`，然后在验收终端设置 `NICE_BOOKS_BASE_URL='http://localhost:4324/nice-books/'` 并执行 `pnpm qa:nice-books-dev-swup`，检查首页到书库及后退时的文档身份、公共样式和导航高亮。构建预览的 `pnpm smoke:nice-books` 复用同一 Swup 探针。
 
 ## 维护约定
 

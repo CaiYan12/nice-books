@@ -542,62 +542,144 @@ try {
 			.locator('#nb-archive-grid svg[viewBox="0 0 300 450"]')
 			.count()) > 0,
 	);
-	const coverFallbackReady = await page.evaluate(() => {
-		const fields = {
-			nbId: "01",
-			nbTitle: "百年孤独",
-			nbAuthor: "加西亚·马尔克斯",
-			nbPublisher: "南海出版公司",
-			nbYear: "1967",
-		};
-		for (const suffix of ["a", "b"]) {
-			const host = document.createElement("span");
-			host.dataset.nbCoverFallbackFixture = suffix;
-			const image = document.createElement("img");
-			image.setAttribute("data-nb-cover", "");
-			for (const [key, value] of Object.entries(fields))
-				image.dataset[key] = value;
-			host.append(image);
-			document.body.append(host);
-			image.dispatchEvent(new Event("error"));
-		}
-		return true;
-	});
-	await page.waitForFunction(
-		() =>
-			document.querySelectorAll(
-				'[data-nb-cover-fallback-fixture] svg[viewBox="0 0 300 450"]',
-			).length === 2,
-		{ timeout: 3000 },
-	);
-	const coverFallbackState = await page.evaluate(() => {
-		const svgs = Array.from(
-			document.querySelectorAll(
-				'[data-nb-cover-fallback-fixture] svg[viewBox="0 0 300 450"]',
-			),
-		).map((svg) => svg.outerHTML);
-		return {
-			ready: svgs.length === 2,
-			sameIdDeterministic: svgs[0] === svgs[1],
-			imagesReplaced:
-				document.querySelectorAll(
-					"[data-nb-cover-fallback-fixture] img[data-nb-cover]",
-				).length === 0,
-		};
-	});
-	check(
-		"真实 data-nb-cover='' 图片错误替换为确定性 SVG",
-		coverFallbackReady &&
-			coverFallbackState.ready &&
-			coverFallbackState.sameIdDeterministic &&
-			coverFallbackState.imagesReplaced,
-		JSON.stringify(coverFallbackState),
-	);
-	await page.evaluate(() => {
-		document
-			.querySelectorAll("[data-nb-cover-fallback-fixture]")
-			.forEach((node) => node.remove());
-	});
+	// 同书兜底走真实渲染路径：独立页面拦截书库数据响应，只给一本测试书设置规范本地
+	// 图片路径（/covers/…，不含部署基路径），让真实渲染器按数据写出图片书封；再中止
+	// 该资源，由现有 document 级错误监听换成同一本书的程序化书封。断言只看外部可见
+	// 结果：真实请求发出且被中止、承载该书封面的外壳最终只有同书 SVG、失败图片消失、
+	// 独立页面重跑得到同一 SVG、临时页面与夹具清理干净。测试不手写任何 data-nb-*
+	// 同书字段。本页不并入共享浏览器错误判定，只本地收集 pageerror。
+	// 只走书库：详情页是纯 SSR 静态页，不请求 data.json，拦截到不了它。
+	const coverFallbackBook = { id: "01", title: "百年孤独" };
+	const coverFailurePath = "/covers/qa-failure.jpg";
+	// 书封路径不含部署基路径，公开地址只加一次基路径——与页面实际请求一致。
+	const coverFailureUrl = new URL(`.${coverFailurePath}`, baseUrl).href;
+	const coverBookLabel = `《${coverFallbackBook.title}》封面`;
+	const coverAborted = [];
+	const coverPageSetup = async (coverPage) => {
+		await coverPage.route("**/nice-books/data.json", async (route) => {
+			const response = await route.fetch();
+			const payload = await response.json();
+			const entries = Array.isArray(payload) ? payload : payload?.books;
+			if (!Array.isArray(entries))
+				throw new Error("书库数据响应缺少书目数组");
+			const target = entries.find(
+				(book) => book?.id === coverFallbackBook.id,
+			);
+			if (!target) throw new Error(`书库数据里没有 ${coverFallbackBook.id}`);
+			await route.fulfill({
+				response,
+				json: entries.map((book) =>
+					book === target ? { ...book, coverUrl: coverFailurePath } : book,
+				),
+			});
+		});
+		await coverPage.route("**/nice-books/covers/qa-failure.jpg", (route) => {
+			coverAborted.push(route.request().url());
+			return route.abort();
+		});
+	};
+	// 承载该书名封面的书封外壳：外壳内最终的封面内容与 SVG 原文。
+	const coverRender = async (coverPage, label) => {
+		await coverPage.waitForFunction(
+			(target) =>
+				Array.from(
+					document.querySelectorAll(".nb-front-artwork"),
+				).some(
+					(shell) =>
+						shell.querySelector('svg[viewBox="0 0 300 450"]')
+							?.getAttribute("aria-label") === target,
+				),
+			label,
+			{ timeout: 15000 },
+		);
+		return coverPage.evaluate((target) => {
+			const shell = Array.from(
+				document.querySelectorAll(".nb-front-artwork"),
+			).find(
+				(node) =>
+					node.querySelector('svg[viewBox="0 0 300 450"]')
+						?.getAttribute("aria-label") === target,
+			);
+			const svg = shell?.querySelector('svg[viewBox="0 0 300 450"]');
+			return {
+				coverImages: document.querySelectorAll("img[data-nb-cover]")
+					.length,
+				label: svg?.getAttribute("aria-label") ?? "",
+				svg: svg?.outerHTML ?? "",
+				text: svg?.textContent ?? "",
+				shellText: shell?.textContent ?? "",
+				fixtures: document.querySelectorAll(
+					"[data-nb-cover-fallback-fixture]",
+				).length,
+			};
+		}, label);
+	};
+	{
+		const pagePath = new URL(archiveUrl).pathname;
+		const coverErrors = [];
+		const rerunErrors = [];
+		const coverPage = await context.newPage();
+		coverErrors.push(...collectLocalPageErrors(coverPage));
+		await coverPageSetup(coverPage);
+		await coverPage.goto(archiveUrl, { waitUntil: "domcontentloaded" });
+		const first = await coverRender(coverPage, coverBookLabel);
+		check(
+			`真实渲染器按数据请求规范本地图片书封并被中止（${pagePath}）`,
+			coverAborted.includes(coverFailureUrl) &&
+				first.coverImages === 0,
+			JSON.stringify({
+				aborted: coverAborted.length,
+				abortedUrl: coverAborted[0] ?? null,
+				coverImages: first.coverImages,
+			}),
+		);
+		check(
+			`图片加载失败后换成同书程序化书封（${pagePath}）`,
+			first.coverImages === 0 &&
+				first.label === coverBookLabel &&
+				first.text.includes(coverFallbackBook.title) &&
+				first.shellText.includes("加西亚·马尔克斯"),
+			JSON.stringify({
+				coverImages: first.coverImages,
+				label: first.label,
+			}),
+		);
+		await coverPage.close();
+		const rerunPage = await context.newPage();
+		rerunErrors.push(...collectLocalPageErrors(rerunPage));
+		await coverPageSetup(rerunPage);
+		await rerunPage.goto(archiveUrl, { waitUntil: "domcontentloaded" });
+		const rerun = await coverRender(rerunPage, coverBookLabel);
+		check(
+			`同书兜底确定性：独立页面重跑得到同一 SVG（${pagePath}）`,
+			rerun.coverImages === 0 &&
+				rerun.label === first.label &&
+				rerun.svg === first.svg &&
+				rerun.svg.length > 0,
+			JSON.stringify({
+				firstLen: first.svg.length,
+				rerunLen: rerun.svg.length,
+				same: rerun.svg === first.svg,
+			}),
+		);
+		await rerunPage.close();
+		const openPages = context.pages().filter((item) => !item.isClosed())
+			.length;
+		check(
+			`兜底验收页面与夹具清理（${pagePath}）`,
+			first.fixtures === 0 &&
+				rerun.fixtures === 0 &&
+				coverErrors.length === 0 &&
+				rerunErrors.length === 0 &&
+				openPages === 1,
+			JSON.stringify({
+				fixtures: [first.fixtures, rerun.fixtures],
+				openPages,
+				errors: [...coverErrors, ...rerunErrors],
+			}),
+		);
+	}
+
 	// 书库数据失败后必须显示重试，且重试会解除错误初始化守卫并恢复渲染。
 	const retryPage = await context.newPage();
 	let failOnce = true;

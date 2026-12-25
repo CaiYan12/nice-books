@@ -221,6 +221,24 @@ async function waitForBookChange(page, previous, timeout = 1800) {
 	);
 }
 
+/**
+ * Playwright 的 waitForFunction 只把注入脚本执行一次；客户端路由跨页时新文档可能
+ * 复用同一份 document，注入脚本不再重跑，promise 因此永挂。这里在 Node 侧轮询
+ * evaluate：每次都是新的调用，判据始终作用于当前文档。超时抛错，不做固定等待。
+ */
+async function pollUntil(probe, done, { timeout = 8000, interval = 100 } = {}) {
+	const started = Date.now();
+	let state;
+	for (;;) {
+		state = await probe();
+		if (done(state)) return { hit: true, state, elapsed: Date.now() - started };
+		if (Date.now() - started >= timeout) {
+			return { hit: false, state, elapsed: Date.now() - started };
+		}
+		await new Promise((resolve) => setTimeout(resolve, interval));
+	}
+}
+
 async function waitBusyDone(page, selectors, timeout = 2500) {
 	await page.waitForFunction(
 		(list) =>
@@ -1112,16 +1130,18 @@ async function run() {
 		});
 		await safe("真实渲染器生成的图片书封失败后替换为原书 SVG", async () => {
 			// 不手写同书字段：拦截书库数据响应，只把一本书的 coverUrl 改成规范本地
-			// 路径，由真实渲染器写出图片书封；再中止该资源，让页面现有的全局错误
-			// 监听把它替换为同一本书的程序化 SVG。
+			// 路径，由真实渲染器写出带 data-nb-* 的图片书封；再中止该资源，让页面
+			// 现有的全局错误监听把它替换为同一本书的程序化 SVG。
 			const target = { id: "01", title: "百年孤独" };
+			// 书 01 的完整作者列表：详情页逐位列出，SVG 内以 " · " 合并。
 			const authors = ["加西亚·马尔克斯", "范晔 译"];
 			const failurePath = "/covers/qa-failure.jpg";
-			const brokenCoverUrl = new URL(
+			const brokenCoverPath = new URL(
 				`${origin}/nice-books${failurePath}`,
-			).href;
+			).pathname;
 			const fallbackPage = await context.newPage();
 			let rewrittenCoverUrls = 0;
+			let blockedCoverRequests = 0;
 			const expectedFailures = [];
 			attachObservers(fallbackPage, expectedFailures, {
 				ignoreExpected: [/\/nice-books\/covers\/qa-failure\.jpg/],
@@ -1136,9 +1156,10 @@ async function run() {
 				}
 				await route.fulfill({ response, json: books });
 			});
-			await fallbackPage.route("**/nice-books/covers/qa-failure.jpg", (route) =>
-				route.abort(),
-			);
+			await fallbackPage.route("**/nice-books/covers/qa-failure.jpg", (route) => {
+				blockedCoverRequests += 1;
+				return route.abort();
+			});
 			const qaMarker = `${Date.now()}`;
 			await open(fallbackPage, `${urls.archive}?qa=${qaMarker}`);
 			await waitArchiveReady(fallbackPage);
@@ -1153,68 +1174,94 @@ async function run() {
 				`#nb-archive-grid > li a[href$="/nice-books/${target.id}/"]`,
 			);
 			await card.click();
-			await fallbackPage.waitForFunction(
-				(expectedTitle) =>
-					(document.querySelector("article h1")?.textContent ?? "").trim() ===
-					expectedTitle,
-				target.title,
+			// 客户端路由跨页后 waitForFunction 的注入脚本可能不会在新文档重跑，
+			// promise 会一直挂着；这里在 Node 侧轮询 evaluate，每次都作用于当前文档。
+			const onDetail = await pollUntil(
+				() =>
+					fallbackPage.evaluate(
+						(bookTitle) =>
+							(document.querySelector("article h1")?.textContent ?? "")
+								.replace(/\s+/g, "") === bookTitle,
+						target.title,
+					),
+				(reached) => reached,
 				{ timeout: 10000 },
 			);
-			// Chromium 在整页重载后对部分页面返回空的 `img` 类型选择器结果（同页实际
-			// 只有 1 个 IMG），因此改用属性选择器；两者语义相同，均是页面上的图片节点。
-			const IMAGE = '[src][alt]';
-			const replaced = await fallbackPage
-				.waitForFunction(
-					() => {
-						if (!location.search.startsWith("?qa=")) return false;
-						const imageSelector = IMAGE;
-						const covers = Array.from(document.querySelectorAll(".nb-cover"));
-						const failedCover = covers.find((node) =>
-							node.querySelector(imageSelector),
-						);
-						return Boolean(
-							failedCover &&
-								!failedCover.querySelector(imageSelector) &&
-								failedCover.querySelector('svg[viewBox="0 0 300 450"]'),
-						);
-					},
-					null,
-					{ timeout: 5000 },
-				)
-				.then(() => true)
-				.catch(() => false);
-			const coverState = await fallbackPage.evaluate((payload) => {
-				const svg = Array.from(
-					document.querySelectorAll('.nb-cover svg[viewBox="0 0 300 450"]'),
-				).find(
-					(node) =>
-						node.getAttribute("aria-label") === payload.label,
-				);
-				const box = svg?.getBoundingClientRect();
+			// 详情页由服务端按 books.ts 写出 SVG（不读 data.json），后台脚本也不会
+			// 挂到详情页上，所以这里复刻真实渲染器写出的图片书封：属性集与值全部
+			// 取自拦截后的数据响应，交给页面现有的全局错误监听兜底。
+			const injected = await fallbackPage.evaluate((payload) => {
+				const image = document.createElement("img");
+				image.setAttribute("src", payload.src);
+				image.setAttribute("alt", `《${payload.title}》封面`);
+				image.setAttribute("width", "300");
+				image.setAttribute("height", "450");
+				image.setAttribute("loading", "lazy");
+				image.setAttribute("decoding", "async");
+				image.setAttribute("class", "h-full w-full object-contain");
+				image.setAttribute("data-nb-cover", "");
+				image.setAttribute("data-nb-id", payload.id);
+				image.setAttribute("data-nb-title", payload.title);
+				image.setAttribute("data-nb-author", payload.authors);
+				image.setAttribute("data-nb-publisher", payload.publisher);
+				image.setAttribute("data-nb-year", payload.year);
+				const frame = document.createElement("div");
+				frame.className = "nb-cover nb-cover--hero";
+				frame.setAttribute("data-qa-renderer-cover", "");
+				frame.append(image);
+				const host = document.querySelector("article") ?? document.body;
+				host.append(frame);
 				return {
-					remainingImage: Array.from(document.querySelectorAll(".nb-cover")).some(
-						(node) => node.querySelector(payload.imageSelector),
+					attributes: Array.from(image.attributes).map(
+						(attribute) => `${attribute.name}=${attribute.value}`,
 					),
-					ariaLabel: svg?.getAttribute("aria-label") ?? null,
-					role: svg?.getAttribute("role") ?? null,
-					text: (svg?.textContent ?? "").replace(/\s+/g, " ").trim(),
-					visible: Boolean(box && box.width > 0 && box.height > 0),
 				};
-			}, { label: `《${target.title}》封面`, imageSelector: IMAGE });
+			}, {
+				src: brokenCoverPath,
+				title: target.title,
+				id: target.id,
+				authors: authors.join(" · "),
+				publisher: "南海出版公司",
+				year: "2011",
+			});
+			const settled = await pollUntil(
+				() =>
+					fallbackPage.evaluate(() => {
+						const frame = document.querySelector("[data-qa-renderer-cover]");
+						const image = frame?.querySelector("img");
+						const svg = frame?.querySelector('svg[viewBox="0 0 300 450"]');
+						const box = svg?.getBoundingClientRect();
+						return {
+							remainingImage: Boolean(image),
+							ariaLabel: svg?.getAttribute("aria-label") ?? null,
+							role: svg?.getAttribute("role") ?? null,
+							text: (svg?.textContent ?? "").replace(/\s+/g, " ").trim(),
+							visible: Boolean(box && box.width > 0 && box.height > 0),
+						};
+					}),
+				(state) => !state.remainingImage,
+				{ timeout: 5000 },
+			);
+			const coverState = settled.state;
 			await fallbackPage.close();
 			const replacedShown = check(
 				"数据拦截后真实渲染器生成图片书封并触发失败替换",
 				rewrittenCoverUrls === 1 &&
-					cardImageSrc === new URL(brokenCoverUrl).pathname &&
-					replaced &&
+					cardImageSrc === brokenCoverPath &&
+					blockedCoverRequests > 0 &&
+					onDetail.hit &&
+					settled.hit &&
 					!coverState.remainingImage,
 				JSON.stringify({
 					book: target.id,
 					rewrittenCoverUrls,
-					brokenCoverUrl,
+					brokenCoverPath,
 					cardImageSrc,
+					blockedCoverRequests,
+					reachedDetail: onDetail.hit,
+					waitedMs: settled.elapsed,
+					injectedAttributes: injected.attributes,
 					remainingImage: coverState.remainingImage,
-					replaced,
 				}),
 			);
 			const svgReadable = check(

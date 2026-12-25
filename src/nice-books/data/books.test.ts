@@ -1,12 +1,14 @@
 // books 数据集契约校验。
 import test from "node:test";
 import assert from "node:assert/strict";
+import { isCoverPath } from "../lib/cover";
 import {
 	allTags,
 	books,
 	featuredBooks,
 	getBookById,
 	getSameShelf,
+	assertBooksValid,
 } from "./books";
 
 test("books：规模满足 V1 契约（≥20 本，主提示词 §43）", () => {
@@ -56,10 +58,8 @@ test("books：必填字符串字段非空、firstEdition 合法、coverUrl 为 n
 		assert.equal(typeof b.firstEdition.year, "number");
 		assert.ok(Number.isInteger(b.firstEdition.year));
 		assert.ok(b.firstEdition.edition.trim() !== "");
-		assert.ok(
-			b.coverUrl === null ||
-				(b.coverUrl.startsWith("/") && !b.coverUrl.startsWith("//")),
-		);
+		// 与书封模块同一路径判断，规则不分叉。
+		assert.ok(isCoverPath(b.coverUrl), `${b.id}.coverUrl 不合规`);
 		assert.ok(b.tags.length >= 1);
 	}
 });
@@ -92,6 +92,29 @@ test("allTags：按出现频次降序", () => {
 		assert.ok(
 			countOf(tags[i - 1]!) >= countOf(tags[i]!),
 			`频次未降序：${tags[i - 1]} → ${tags[i]}`,
+		);
+	}
+});
+test("assertBooksValid：coverUrl 复用书封路径判断，非法值在数据校验阶段拒绝", () => {
+	const valid = books[0]!;
+	assert.doesNotThrow(() => assertBooksValid([{ ...valid }]));
+	assert.doesNotThrow(() =>
+		assertBooksValid([{ ...valid, coverUrl: "/covers/01.jpg" }]),
+	);
+	const invalid: unknown[] = [
+		"",
+		"/",
+		"covers/01.jpg",
+		"//cdn.example.com/01.jpg",
+		"https://example.com/01.jpg",
+		"/nice-books/covers/01.jpg",
+		42,
+	];
+	for (const coverUrl of invalid) {
+		assert.throws(
+			() => assertBooksValid([{ ...valid, coverUrl } as never]),
+			/coverUrl/,
+			String(coverUrl),
 		);
 	}
 });

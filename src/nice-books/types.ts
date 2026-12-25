@@ -13,7 +13,12 @@ export interface Book {
 	author: string[];
 	publisher: string;
 	firstEdition: FirstEdition;
-	/** 本地封面路径（如 /nice-books/covers/01.jpg）；null 时使用程序化 SVG 书封兜底 */
+	/**
+	 * 书封路径：不含部署基路径的站内本地路径，以单个 `/` 开头，如 `/covers/01.jpg`；
+	 * 公开地址由 `lib/cover.ts` 的 `resolveCoverUrl()` 添加一次部署基路径得到
+	 * （`/nice-books/covers/01.jpg`）。不得写 `//` 协议相对地址或已带 `/nice-books` 前缀，
+	 * 否则 `assertBooksValid` 拒绝。null 时显示程序化 SVG 书封。
+	 */
 	coverUrl: string | null;
 	/** 内容简介（客观描述，与荐语文体区分） */
 	description: string;

@@ -14,6 +14,7 @@ import {
 	COVER_FAMILY_BY_ID,
 	coverFamilyForId,
 	generateCoverSvg,
+	resolveCoverUrl,
 } from "./cover";
 
 test("所有书目均有固定封面族，未知 ID 回退文学族", () => {
@@ -90,6 +91,33 @@ test("书封支持 hero/card/list 三种展示规格与封面书签", () => {
 		coverHTML({ ...book, coverUrl: "/covers/01.jpg" }),
 		/src="\/nice-books\/covers\/01\.jpg"[\s\S]*?object-contain/,
 	);
+});
+
+test("图片书封只经解析器得到一次部署基路径的地址，不再手拼 sitePath", () => {
+	const book = books.find((b) => b.id === "01")!;
+	const html = coverHTML({ ...book, coverUrl: "/covers/01.jpg" });
+	assert.ok(html.includes(`src="${resolveCoverUrl("/covers/01.jpg")}"`));
+	assert.equal(html.match(/\/nice-books\//g)?.length, 1);
+	assert.doesNotMatch(html, /nice-books\/nice-books/);
+});
+
+test("coverUrl 为 null 仍输出原程序化 SVG，不带 deployment 前缀", () => {
+	const book = books.find((b) => b.id === "02")!;
+	const html = coverHTML(book);
+	assert.ok(html.includes(generateCoverSvg(book)));
+	assert.doesNotMatch(html, /<img/);
+	assert.doesNotMatch(html, /\/nice-books\/covers/);
+});
+
+test("带部署前缀、协议相对或相对的 coverUrl 渲染时明确抛错而非静默纠正", () => {
+	const book = books.find((b) => b.id === "01")!;
+	for (const coverUrl of [
+		"/nice-books/covers/01.jpg",
+		"//cdn.example.com/covers/01.jpg",
+		"covers/01.jpg",
+	]) {
+		assert.throws(() => coverHTML({ ...book, coverUrl }), /coverUrl 非法/);
+	}
 });
 
 test("featured hero/card 有腰封，列表与普通书封均无腰封", () => {

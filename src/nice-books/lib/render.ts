@@ -7,12 +7,11 @@
  * content 含 .ts，此处类名会被正常生成。
  */
 
-import { coverShellColor, generateCoverSvg } from "./cover";
+import { coverShellColor, generateCoverSvg, resolveCoverUrl } from "./cover";
 import { escapeMarkup } from "./escape-markup";
 import { geometryStyle, type CoverDisplayVariant } from "./book-geometry";
 import { bookHref, formatAuthors, formatMetaLine, tagHref } from "./format";
 import type { Book } from "../types";
-import { sitePath } from "../../config";
 
 export function esc(s: string): string {
 	return escapeMarkup(s);
@@ -28,7 +27,7 @@ export function coverHTML(
 		.filter(Boolean)
 		.join(" ");
 	const inner = book.coverUrl
-		? `<img src="${esc(sitePath(book.coverUrl))}" alt="《${esc(book.title)}》封面" width="300" height="450" loading="lazy" decoding="async" class="h-full w-full object-contain"` +
+		? `<img src="${esc(resolveCoverUrl(book.coverUrl))}" alt="《${esc(book.title)}》封面" width="300" height="450" loading="lazy" decoding="async" class="h-full w-full object-contain"` +
 			` data-nb-cover data-nb-id="${esc(book.id)}" data-nb-title="${esc(book.title)}"` +
 			` data-nb-author="${esc(book.author.join(" · "))}" data-nb-publisher="${esc(book.publisher)}" data-nb-year="${book.firstEdition.year}">`
 		: generateCoverSvg(book);

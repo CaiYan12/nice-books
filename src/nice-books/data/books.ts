@@ -12,6 +12,7 @@
  */
 
 import type { Book } from "../types";
+import { isCoverPath } from "../lib/cover";
 
 const BOOKS: Book[] = [
 	{
@@ -1080,7 +1081,8 @@ const BOOKS: Book[] = [
 
 /* ---------- 顶层运行时断言（fail fast）---------- */
 
-function assertBooksValid(data: Book[]): void {
+/** 导出供单测直接验证非法书目；模块顶层随 BOOKS 一起执行，导入即校验。 */
+export function assertBooksValid(data: Book[]): void {
 	const seen = new Set<string>();
 	for (const b of data) {
 		const where = `books[id=${b?.id ?? "?"}]`;
@@ -1113,12 +1115,10 @@ function assertBooksValid(data: Book[]): void {
 		) {
 			throw new Error(`${where}: firstEdition.edition 必须为非空字符串`);
 		}
-		if (
-			b.coverUrl !== null &&
-			!(typeof b.coverUrl === "string" && b.coverUrl.startsWith("/"))
-		) {
+		// 书封路径合法性只有一份实现（lib/cover.ts），此处不重复规则。
+		if (!isCoverPath(b.coverUrl)) {
 			throw new Error(
-				`${where}: coverUrl 必须为 null 或以 / 开头的本地路径`,
+				`${where}: coverUrl 必须为 null 或不含部署基路径的站内本地路径（如 /covers/01.jpg），实际为 ${JSON.stringify(b.coverUrl)}`,
 			);
 		}
 		if (

@@ -125,66 +125,122 @@ export async function proveSwupNavigation(
 }
 
 // Exceptions belong to the caller and match the complete URL, status and resource type.
-export function observeErrors(page, expectedHttpErrors = []) {
+// One judgment spans every observed page and stays open until the journey ends.
+// options.expectedHttpErrors: exact { url, status, resourceType } rules to tolerate.
+// options.classifyRequestFailure({ url, error }): return a category string to tolerate
+// a failed request, or null to let it fail the verdict. The module hardcodes no host.
+export function observeErrors(pageOrPages, options = {}) {
+	const { expectedHttpErrors = [], classifyRequestFailure = null } =
+		Array.isArray(options) ? { expectedHttpErrors: options } : options;
 	const http = [];
 	const consoleErrors = [];
 	const pageErrors = [];
 	const requestFailures = [];
-	page.on("response", (response) => {
-		if (response.status() < 400) return;
-		const entry = {
-			url: response.url(),
-			status: response.status(),
-			resourceType: response.request().resourceType(),
-		};
-		entry.expected = expectedHttpErrors.some(
-			(rule) =>
-				rule.url === entry.url &&
-				rule.status === entry.status &&
-				rule.resourceType === entry.resourceType,
-		);
-		http.push(entry);
-	});
-	page.on("console", (message) => {
-		if (message.type() === "error")
-			consoleErrors.push({
-				text: message.text(),
-				url: message.location().url,
-			});
-	});
-	page.on("pageerror", (error) => pageErrors.push(error.message));
-	page.on("requestfailed", (request) =>
-		requestFailures.push({
-			url: request.url(),
-			error: request.failure()?.errorText,
-		}),
-	);
-	return {
-		snapshot() {
-			const consoles = consoleErrors.map((entry) => ({
-				...entry,
-				expected: http.some(
+	const externalFailures = [];
+	const toleratedRequestFailures = new WeakSet();
+	const observedPages = new WeakSet();
+	function observe(page) {
+		if (observedPages.has(page)) return page;
+		observedPages.add(page);
+		page.on("response", (response) => {
+			if (response.status() < 400) return;
+			const entry = {
+				url: response.url(),
+				status: response.status(),
+				resourceType: response.request().resourceType(),
+			};
+			entry.expected = expectedHttpErrors.some(
+				(rule) =>
+					rule.url === entry.url &&
+					rule.status === entry.status &&
+					rule.resourceType === entry.resourceType,
+			);
+			http.push(entry);
+		});
+		page.on("console", (message) => {
+			if (message.type() === "error")
+				consoleErrors.push({
+					text: message.text(),
+					url: message.location().url,
+				});
+		});
+		page.on("pageerror", (error) => pageErrors.push(error.message));
+		page.on("requestfailed", (request) => {
+			const entry = {
+				url: request.url(),
+				error: request.failure()?.errorText,
+			};
+			requestFailures.push(entry);
+			const category = classifyRequestFailure?.({ ...entry });
+			if (category) {
+				toleratedRequestFailures.add(entry);
+				externalFailures.push({ ...entry, category });
+			}
+		});
+		return page;
+	}
+	for (const page of Array.isArray(pageOrPages) ? pageOrPages : [pageOrPages])
+		observe(page);
+	function evaluate() {
+		const consoles = consoleErrors.map((entry) => ({
+			...entry,
+			expected:
+				http.some(
 					(response) =>
 						response.expected &&
 						response.url === entry.url &&
 						new RegExp(
 							`^Failed to load resource: the server responded with a status of ${response.status} \\(.*\\)$`,
 						).test(entry.text),
-				),
-			}));
-			return {
+				) ||
+				(entry.text.startsWith("Failed to load resource: net::ERR_") &&
+					externalFailures.some((failure) => failure.url === entry.url)),
+		}));
+		const failures = [];
+		for (const entry of http)
+			if (!entry.expected)
+				failures.push({
+					type: "http",
+					message: `HTTP ${entry.status}: ${entry.url} (${entry.resourceType})`,
+				});
+		for (const entry of consoles)
+			if (!entry.expected)
+				failures.push({
+					type: "console",
+					message: `console: ${entry.text} @ ${entry.url || "?"}`,
+				});
+		for (const message of pageErrors)
+			failures.push({ type: "pageerror", message: `pageerror: ${message}` });
+		for (const entry of requestFailures)
+			if (!toleratedRequestFailures.has(entry))
+				failures.push({
+					type: "requestfailed",
+					message: `requestfailed: ${entry.url} ${entry.error ?? ""}`.trim(),
+				});
+		return {
+			report: {
 				http,
 				consoleErrors: consoles,
 				pageErrors,
 				requestFailures,
-				ok:
-					http.every((entry) => entry.expected) &&
-					consoles.every((entry) => entry.expected) &&
-					pageErrors.length === 0 &&
-					requestFailures.length === 0,
-			};
-		},
-	};
+				ok: failures.length === 0,
+			},
+			failures,
+		};
+	}
+	function snapshot() {
+		return evaluate().report;
+	}
+	function judge() {
+		const { report, failures } = evaluate();
+		return {
+			ok: report.ok,
+			failures,
+			externalFailures: [...externalFailures],
+			report,
+		};
+	}
+	return { observe, snapshot, judge };
 }
 
 export async function readRenderedFonts(page, selector, timeout = 30000) {

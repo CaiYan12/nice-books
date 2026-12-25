@@ -33,10 +33,12 @@ const context = await browser.newContext({
 });
 const page = await context.newPage();
 const invalidUrl = new URL("99/", base).href;
-const errors = observeErrors(page, [
-	{ url: invalidUrl, status: 404, resourceType: "document" },
-	{ url: invalidUrl, status: 404, resourceType: "fetch" },
-]);
+const errors = observeErrors(page, {
+	expectedHttpErrors: [
+		{ url: invalidUrl, status: 404, resourceType: "document" },
+		{ url: invalidUrl, status: 404, resourceType: "fetch" },
+	],
+});
 
 async function check(name, action) {
 	try {
@@ -128,20 +130,18 @@ try {
 			text: "书库",
 		});
 	});
-	await check("no unexpected browser errors", async () =>
-		assert.equal(
-			errors.snapshot().ok,
-			true,
-			JSON.stringify(errors.snapshot()),
-		),
-	);
+	await check("no unexpected browser errors", async () => {
+		const verdict = errors.judge();
+		assert.equal(verdict.ok, true, JSON.stringify(verdict.failures));
+	});
 	report.ok = true;
 } catch (error) {
 	report.error = error.stack;
 	process.exitCode = 1;
 } finally {
-	report.errors = errors.snapshot();
-	report.ok = report.ok && report.errors.ok;
+	const verdict = errors.judge();
+	report.errors = verdict.report;
+	report.ok = report.ok && verdict.ok;
 	if (!report.ok) process.exitCode = 1;
 	report.finishedAt = new Date().toISOString();
 	await browser.close();

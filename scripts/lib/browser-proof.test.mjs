@@ -14,7 +14,7 @@ let server;
 let origin;
 before(async () => {
 	server = createServer((request, response) => {
-		if (request.url === "/disconnect") {
+		if (request.url.startsWith("/disconnect")) {
 			request.socket.destroy();
 			return;
 		}
@@ -278,6 +278,171 @@ test("HTTP exceptions match exact URL, status and type while script errors still
 					entry.text === "application error" && !entry.expected,
 			),
 		);
+	} finally {
+		await page.close();
+	}
+});
+
+test("error judgment stays open after an expected 404 and reports later errors", async () => {
+	const page = await browser.newPage();
+	const missing = `${origin}/missing`;
+	const errors = observeErrors(page, {
+		expectedHttpErrors: [
+			{ url: missing, status: 404, resourceType: "document" },
+		],
+	});
+	try {
+		await page.goto(missing);
+		const before = errors.judge();
+		assert.equal(before.ok, true, JSON.stringify(before.failures));
+		assert.deepEqual(before.failures, []);
+		assert.deepEqual(before.externalFailures, []);
+		assert.equal(before.report.ok, true);
+		const lateConsole = page.waitForEvent(
+			"console",
+			(message) =>
+				message.type() === "error" &&
+				message.text().includes("late failure after expected 404"),
+		);
+		await page.evaluate(() =>
+			console.error("late failure after expected 404"),
+		);
+		await lateConsole;
+		const after = errors.judge();
+		assert.equal(after.ok, false);
+		assert.equal(after.failures.length, 1, JSON.stringify(after.failures));
+		assert.equal(after.failures[0].type, "console");
+		assert.match(after.failures[0].message, /late failure after expected 404/);
+		assert.equal(after.report.ok, false);
+		const again = errors.judge();
+		assert.equal(again.ok, false);
+		assert.deepEqual(again.failures, after.failures);
+	} finally {
+		await page.close();
+	}
+});
+
+test("one error judgment covers pages added later without double-counting", async () => {
+	const first = await browser.newPage();
+	const second = await browser.newPage();
+	const errors = observeErrors(first);
+	try {
+		await first.goto(origin);
+		errors.observe(second);
+		errors.observe(second);
+		await second.goto(origin);
+		assert.equal(errors.judge().ok, true);
+		const pageError = second.waitForEvent("pageerror");
+		await second.evaluate(() => {
+			setTimeout(() => {
+				throw new Error("second page broke");
+			}, 0);
+		});
+		await pageError;
+		const verdict = errors.judge();
+		assert.equal(verdict.ok, false);
+		assert.equal(
+			verdict.failures.filter((failure) => failure.type === "pageerror")
+				.length,
+			1,
+			JSON.stringify(verdict.failures),
+		);
+		assert.match(verdict.failures[0].message, /second page broke/);
+	} finally {
+		await first.close();
+		await second.close();
+	}
+});
+
+test("caller-classified external request failures and their resource errors stay out of the verdict", async () => {
+	const page = await browser.newPage();
+	const externalUrl = `${origin}/disconnect?external`;
+	const errors = observeErrors(page, {
+		classifyRequestFailure: ({ url }) =>
+			url === externalUrl ? "external" : null,
+	});
+	try {
+		await page.goto(origin);
+		const failed = page.waitForEvent(
+			"requestfailed",
+			(request) => request.url() === externalUrl,
+		);
+		const consoleEvent = page.waitForEvent(
+			"console",
+			(message) =>
+				message.type() === "error" &&
+				message.location().url === externalUrl,
+		);
+		await page.evaluate(() =>
+			fetch("/disconnect?external").catch(() => {}),
+		);
+		await Promise.all([failed, consoleEvent]);
+		const verdict = errors.judge();
+		assert.equal(verdict.ok, true, JSON.stringify(verdict.failures));
+		assert.deepEqual(verdict.failures, []);
+		assert.equal(verdict.externalFailures.length, 1);
+		assert.equal(verdict.externalFailures[0].url, externalUrl);
+		assert.equal(verdict.externalFailures[0].category, "external");
+		assert.equal(verdict.report.ok, true);
+		assert.ok(
+			verdict.report.requestFailures.some(
+				(entry) => entry.url === externalUrl,
+			),
+		);
+		assert.ok(
+			verdict.report.consoleErrors.some(
+				(entry) => entry.url === externalUrl && entry.expected,
+			),
+		);
+		const localFailed = page.waitForEvent(
+			"requestfailed",
+			(request) => request.url().endsWith("/disconnect?local"),
+		);
+		await page.evaluate(() => {
+			const image = new Image();
+			image.src = "/disconnect?local";
+			document.body.append(image);
+		});
+		await localFailed;
+		const after = errors.judge();
+		assert.equal(after.ok, false);
+		assert.ok(
+			after.failures.some(
+				(failure) =>
+					failure.type === "requestfailed" &&
+					failure.message.includes("/disconnect?local"),
+			),
+			JSON.stringify(after.failures),
+		);
+	} finally {
+		await page.close();
+	}
+});
+
+test("an error before an expected 404 fails the same judgment", async () => {
+	const page = await browser.newPage();
+	const missing = `${origin}/missing`;
+	const errors = observeErrors(page, {
+		expectedHttpErrors: [
+			{ url: missing, status: 404, resourceType: "document" },
+		],
+	});
+	try {
+		await page.goto(origin);
+		const early = page.waitForEvent(
+			"console",
+			(message) =>
+				message.type() === "error" &&
+				message.text().includes("early failure before 404"),
+		);
+		await page.evaluate(() => console.error("early failure before 404"));
+		await early;
+		await page.goto(missing);
+		const verdict = errors.judge();
+		assert.equal(verdict.ok, false);
+		assert.equal(verdict.failures.length, 1, JSON.stringify(verdict.failures));
+		assert.equal(verdict.failures[0].type, "console");
+		assert.match(verdict.failures[0].message, /early failure before 404/);
 	} finally {
 		await page.close();
 	}

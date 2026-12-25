@@ -1,23 +1,35 @@
 // Nice Books 实机烟测（Playwright + 本地 dev 服务器）
 // 运行：node scripts/nice-books-smoke.mjs（需 pnpm dev 已在 4321 端口运行）
 // 覆盖：首页随机契约、换一换 loading/去重、推荐组整组替换、reduced-motion。
-// 台子（check / console+pageerror 采集 / 汇总）来自 scripts/lib/smoke-harness.mjs，本文件只写判据。
+// 台子（check / 汇总 / 退出码）来自 scripts/lib/smoke-harness.mjs；浏览器错误的采集与终局判定由 scripts/lib/browser-proof.mjs 的 observeErrors 负责，本文件只写判据。
 // NICE_BOOKS_BASE_URL 传的是**完整页面地址**（默认含 /nice-books/），不是站点根。
-import { proveSwupNavigation } from "./lib/browser-proof.mjs";
+import {
+	observeErrors,
+	proveSwupNavigation,
+} from "./lib/browser-proof.mjs";
 import { makeHarness } from "./lib/smoke-harness.mjs";
 
-// 外部 CDN（jsDelivr 字体）在本机网络下可能被重置：单列统计，不计 FAIL；
+// 浏览器错误由 browser-proof.mjs 的 observeErrors 一直采集到旅程结束：预期 404
+// 按完整 URL、状态码、资源类型精确放行；其余 console / pageerror / HTTP / requestfailed 均失败。
+// 外部 CDN（jsDelivr 字体）在本机网络下可能被重置：由下面的分类策略单列统计，不计 FAIL；
 // 本地资源（localhost）的加载失败仍然严格判失败。
-// 「Failed to load resource」这类 console 噪声由下面的 requestfailed 判据按 URL 分流，
-// 所以它在 console 侧算噪声——放行策略写在调用点，台子内不放行任何东西。
-const externalFailures = [];
 const harness = makeHarness({
 	envVar: "NICE_BOOKS_BASE_URL",
 	defaultBase: "http://localhost:4321/nice-books/",
-	isNoise: ({ text }) => text.includes("Failed to load resource"),
 });
 const baseUrl = harness.base;
 const { check } = harness;
+const invalidUrl = new URL("/nice-books/99/", baseUrl).href;
+
+// 只按真实主机名识别 jsDelivr 字体 CDN；localhost 路径或查询串含同名字样不算外部资源。
+function isJsDelivrRequest(url) {
+	try {
+		const { hostname } = new URL(url);
+		return hostname === "jsdelivr.net" || hostname.endsWith(".jsdelivr.net");
+	} catch {
+		return false;
+	}
+}
 
 function heroId() {
 	return page.evaluate(() => {
@@ -55,34 +67,23 @@ async function openFirstArchiveBook(page) {
 }
 
 let page;
+let browserErrors;
 const browser = await harness.browser.launch(harness.launch);
-
-/**
- * console / pageerror 由台子按调用点策略采集；HTTP 4xx 与请求失败按 URL 分流后
- * 并入**同一个**报错汇（改前两者共用一个 `errors` 数组，语义原样保留）。
- */
-function collectRequests(page) {
-	page.on("response", (response) => {
-		if (response.status() >= 400)
-			harness.errors.push(`HTTP ${response.status()}: ${response.url()}`);
-	});
-	page.on("requestfailed", (request) => {
-		const url = request.url();
-		if (url.includes("jsdelivr")) externalFailures.push(url);
-		else
-			harness.errors.push(
-				`requestfailed: ${url} ${request.failure()?.errorText ?? ""}`,
-			);
-	});
-}
 
 let completed = false;
 try {
 	const context = await browser.newContext({
 		viewport: { width: 1280, height: 900 },
 	});
-	page = harness.attach(await context.newPage());
-	collectRequests(page);
+	page = await context.newPage();
+	browserErrors = observeErrors(page, {
+		expectedHttpErrors: [
+			{ url: invalidUrl, status: 404, resourceType: "document" },
+			{ url: invalidUrl, status: 404, resourceType: "fetch" },
+		],
+		classifyRequestFailure: ({ url }) =>
+			isJsDelivrRequest(url) ? "external" : null,
+	});
 
 	await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
 	await page.waitForSelector("#nb-hero .hero-title a", { timeout: 15000 });
@@ -298,12 +299,6 @@ try {
 				.hasAttribute("aria-busy"),
 		{ timeout: 3000 },
 	);
-	check(
-		"loading 期间连点不产生额外状态错误",
-		harness.errors.length === 0,
-		harness.errors.join(" | ").slice(0, 200),
-	);
-
 	// 第二次换组在 CSS 入场中切页，验证 before-swap 会取消后代动画并移除旧作用域。
 	await page.evaluate(() => {
 		const grid = document.querySelector("#nb-featured-grid");
@@ -336,8 +331,7 @@ try {
 
 	// --- reduced-motion ---
 	const rmPage = await context.newPage();
-	harness.attach(rmPage);
-	collectRequests(rmPage);
+	browserErrors.observe(rmPage);
 	await rmPage.emulateMedia({ reducedMotion: "reduce" });
 	await rmPage.goto(baseUrl, { waitUntil: "domcontentloaded" });
 	await rmPage.waitForSelector("#nb-hero .hero-title a", { timeout: 15000 });
@@ -919,14 +913,8 @@ try {
 			.count()) > 0,
 	);
 
-	check(
-		"全程无 console/page 错误",
-		harness.errors.length === 0,
-		harness.errors.join(" | ").slice(0, 300),
-	);
-
-	// 404 验证置于错误断言之后：预期的 404 响应不应计入错误
-	const resp404 = await page.goto(new URL("/nice-books/99/", baseUrl).href, {
+	// 预期的 404 由旅程开始时声明的精确例外放行，错误判定继续收集到结束。
+	const resp404 = await page.goto(invalidUrl, {
 		waitUntil: "domcontentloaded",
 	});
 	check(
@@ -1058,11 +1046,22 @@ try {
 		(await page.locator("#nb-archive-grid li").count()) === 12,
 	);
 
-	console.log(
-		`外部 CDN 失败 ${externalFailures.length} 项（jsDelivr 字体，本机网络抖动，不计 FAIL）`,
-	);
 	completed = true;
 } finally {
+	if (browserErrors) {
+		const verdict = browserErrors.judge();
+		check(
+			"全程无浏览器错误",
+			verdict.ok,
+			verdict.failures
+				.map((failure) => failure.message)
+				.join(" | ")
+				.slice(0, 300),
+		);
+		console.log(
+			`外部 CDN 失败 ${verdict.externalFailures.length} 项（jsDelivr 字体，本机网络抖动，不计 FAIL）`,
+		);
+	}
 	const { total, failed } = harness.summary();
 	console.log(
 		`\n${total - failed.length}/${total} checks passed${completed ? "" : " (stopped early)"}`,

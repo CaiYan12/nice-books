@@ -24,11 +24,13 @@ pnpm qa:nice-books-browser
 
 筛选后进入详情再后退时，当前实际行为是返回无查询参数的书库，恢复默认 12 本。搜索输入和数据重绘的等待由 smoke 管理。
 
+smoke 的浏览器错误由 `observeErrors` 从旅程开始一直采集到结束：预期例外是 `/99/` 的 document 与 fetch 404，其余 console 错误、pageerror、HTTP ≥400 和请求失败均使最终判据失败；主机名为 `jsdelivr.net` 或其子域的请求失败由调用方声明为外部失败，单列计数、不计 FAIL。最终判据在 `finally` 统一登记，正常完成、断言失败或步骤中断都会核对；中断时保留 `stopped early` 汇总并列出已收集到的浏览器错误。
+
 ## 可复用接口
 
 - `waitForPage(page, { url, selector, text, timeout })` 依次等待目标 URL、可见节点和调用方提供的精确文本，供直接加载或刷新后的检查使用。详情使用 `article h1` 与目标书名，避免把书库的共享标题节点当作详情完成。
 - `proveSwupNavigation(page, { action, url, selector, text, timeout })` 等待 `window.swup.hooks.on` 就绪后执行操作，将新的 `visit:end` 目标与预期 URL 匹配，包含查询参数和片段。随后在同一浏览器检查中确认地址仍匹配、CSS 选择器唯一命中可见节点、文本符合调用方预期，并返回该次前后快照。文档 UUID 或 `performance.timeOrigin` 变化时直接报告相应错误。操作期间新增 document 请求必须为零，失败或中止的请求同样计入。报告同时保留请求和响应记录。
-- `observeErrors(page, expectedHttpErrors)` 采集 HTTP、console、pageerror 和请求失败。调用方提供完整 URL、状态码与资源类型的精确例外，每项对应一个 HTTP 响应。只有同 URL 已记录预期响应且文本符合该状态的 Chromium 资源错误才归入预期 console。脚本异常和网络失败均使 `snapshot().ok` 为 false。当前命令的例外仅为 `/99/` 的 document/fetch 404。
+- `observeErrors(pages, options)` 是 smoke 与严格旅程共用的浏览器错误判定 module。`pages` 可为单页或页面数组，返回 `{ observe(page), snapshot(), judge() }`：`observe(page)` 把旅程中后来创建的页面（如 reduced-motion 页）幂等并入同一次判定；`snapshot()` 返回原始证据 `http`、`consoleErrors`、`pageErrors`、`requestFailures` 与 `ok`；`judge()` 返回 `{ ok, failures, externalFailures, report }`，可重复调用且结果稳定。`options.expectedHttpErrors` 以完整 URL、状态码与资源类型精确匹配例外，每项对应一个 HTTP 响应；只有同 URL 已记录预期响应且文本符合该状态的 Chromium 资源错误才归入预期 console。`options.classifyRequestFailure({ url, error })` 可把调用方声明的外部请求失败归入 `externalFailures`（返回类别字符串即放行，返回 `null` 或 `undefined` 算失败），与同 URL 的 `Failed to load resource: net::ERR_…` console 资源错误一并放行；模块本身不内置域名策略。脚本异常、其余 HTTP ≥400、console 错误和请求失败都使 `judge().ok` 为 false。旧调用 `observeErrors(page, expectedHttpErrors)` 仍兼容。当前严格旅程的例外仅为 `/99/` 的 document/fetch 404；smoke 另把主机名为 `jsdelivr.net` 或其子域的请求失败声明为 `external`，单列计数、不计 FAIL。
 - `readRenderedFonts(page, selector, timeout)` 要求唯一、可见且含文本的节点，通过 Chromium CDP `CSS.getPlatformFontsForNode` 取得实际绘制字体、custom 标记和 glyph 数。报告保留浏览器给出的 family 名称与本机字体命中结果。跨平台复验使用同一文本采样节点。
 
 调用方式沿用项目已安装的 Playwright library。页面等待依据见 [Playwright 1.62.1 API](https://github.com/microsoft/playwright/blob/v1.62.1/docs/src/api/class-page.md)。
@@ -72,3 +74,12 @@ Windows 11、Node.js 24.18.0、headless Chromium 151.0.7922.34 上，`test:brows
 首次本地执行因 `.nb-excerpt-card p` 匹配两个摘抄节点而失败。调用方现明确选择第一张摘抄卡的段落，保留工具对唯一采样节点的要求。最终预览 JSON 为 `output/nice-books-browser/2026-11-14T02-41-39.816Z/report.json`，线上 JSON 为 `output/nice-books-browser/2026-11-14T02-41-43.990Z/report.json`。类型检查、构建、产物及工具回归日志保存在 `output/retro-2026-11-14/`。
 
 复核时发现仅统计 document 响应会漏记失败请求，现同时采集请求和响应并以请求数断言。将该断言故意改回响应计数的独立副本会使断连场景出现 `Missing expected rejection`，变异日志为 `output/retro-2026-11-14/mutation.log`。源码维持请求计数，工具回归及本地、线上旅程均已复验通过。字体回归还验证重复 selector 会被 strict locator 拒绝。
+
+## 2026-12-25 Smoke 错误判定统一
+
+基线提交 `6bc28a0b578de1e5d5111ccea6efe53d96270008`，Node.js 26.13.1、pnpm 10.26.2、Playwright 1.62.1 的 headless Chromium。本轮在 `browser-proof.mjs` 深化 `observeErrors`，smoke 移除提前自判与宽口径噪声过滤，严格旅程共用同一 `judge()` 终局结论。
+
+- [x] `pnpm test:browser-tools` 为 12/12。新增四个受控用例：预期 404 之前与之后注入同类错误都失败、预期 404 后判定仍保持打开且重复调用结果稳定、多页面幂等汇入同一次判定、调用方声明为外部的请求失败及其 `net::ERR_…` console 资源错误不计 FAIL 而其他请求失败仍失败。
+- [x] `pnpm build` 退出码 0，包含业务单测 52/52，生成 73 个页面，保留既有 `INEFFECTIVE_DYNAMIC_IMPORT` 提示。`pnpm check` 为 0 errors、0 warnings、219 hints。`pnpm verify:pages-artifact` 通过：72 个业务页面、70 个书籍路由、72 个 sitemap URL、1476 个同源 URL 引用、107 个 CSS 引用。
+- [x] 构建预览 `http://127.0.0.1:4323/nice-books/`：`smoke:nice-books` 正常旅程 69/69，退出码 0，最终判据「全程无浏览器错误」通过，外部 CDN 失败 0 项；`qa:nice-books-browser` 8/8，报告为 `output/nice-books-browser/2026-12-25T11-58-07.211Z/report.json`，其中 4 条 HTTP 404（两次 document、两次 fetch）与 4 条 console 资源错误均标为预期，pageErrors 与 requestFailures 均为 0。
+- [x] 临时故障注入副本（仅本机验证，未写入仓库）：在首页注入 `console.error` 后 smoke 为 68/69、退出码 1；在 `/99/` 404 之后注入同类错误为 68/69、退出码 1；在旅程末尾注入错误并抛出异常，`finally` 仍登记「全程无浏览器错误」FAIL，输出 68/69 checks passed (stopped early)、退出码 1。两次正常走完的注入旅程都只由 `finally` 的终局判据失败一次。另用临时路由中止验证外部字体策略：`cdn.jsdelivr.net` 的失败计入外部 CDN 失败 1 项且 smoke 69/69、退出码 0；localhost 路径含 `jsdelivr` 字样的失败不计外部，最终判据失败、68/69、退出码 1。

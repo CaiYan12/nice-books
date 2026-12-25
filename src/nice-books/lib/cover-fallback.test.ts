@@ -73,8 +73,9 @@ test("非法 JSON 不兜底", () => {
 	}
 });
 
-test("字段缺失、类型错误、空作者数组、空字符串作者与非整数年份均不兜底", () => {
+test("字段缺失、类型错误、纯空白字段、空作者数组、空字符串作者与越界年份均不兜底", () => {
 	const broken: unknown[] = [
+		// 缺字段、类型错误、空作者数组、空字符串作者与非整数年份。
 		{},
 		{ ...base, id: undefined },
 		{ ...base, title: undefined },
@@ -91,6 +92,18 @@ test("字段缺失、类型错误、空作者数组、空字符串作者与非�
 		{ ...base, author: [1, 2] },
 		{ ...base, year: "2011" },
 		{ ...base, year: 2011.5 },
+		// 纯空白字符串去空白后为空，不算有效书目信息。
+		{ ...base, id: "  " },
+		{ ...base, id: "\t" },
+		{ ...base, title: "\u3000" },
+		{ ...base, publisher: " \n " },
+		// 年份必须是 1000–3000 之间的整数：0、负数、越界（含 NaN）一律无效。
+		{ ...base, year: 0 },
+		{ ...base, year: -1 },
+		{ ...base, year: 999 },
+		{ ...base, year: 3001 },
+		{ ...base, year: Number.NaN },
+		{ ...base, year: Number.POSITIVE_INFINITY },
 	];
 	for (const payload of broken) {
 		const encoded = JSON.stringify(payload);
@@ -98,6 +111,22 @@ test("字段缺失、类型错误、空作者数组、空字符串作者与非�
 			name === "data-nb-cover-book" ? encoded : name === "data-nb-cover" ? "" : null;
 		assert.equal(coverSvgFromImage(get), null, encoded);
 		assert.equal(readCoverIdentity(encoded), null, encoded);
+	}
+});
+
+test("年份边界 1000 与 3000、带首尾空白的有效字段仍然兜底（收严不放宽）", () => {
+	for (const payload of [
+		{ ...base, year: 1000 },
+		{ ...base, year: 3000 },
+		{ ...base, id: " 01 ", title: " 百年孤独 " },
+	]) {
+		const encoded = JSON.stringify(payload);
+		const get = (name: string) =>
+			name === "data-nb-cover-book" ? encoded : name === "data-nb-cover" ? "" : null;
+		const identity = readCoverIdentity(encoded);
+		assert.notEqual(identity, null, encoded);
+		assert.equal(identity!.year, payload.year, encoded);
+		assert.equal(coverSvgFromImage(get), generateCoverSvg(identity!), encoded);
 	}
 });
 

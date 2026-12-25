@@ -222,6 +222,16 @@ async function waitForBookChange(page, previous, timeout = 1800) {
 }
 
 /**
+ * 页内元素状态轮询：用于「页面已就绪之后」某个元素自身的出现与变化（夹具注入的
+ * 图片被轮换、SVG 首次出现），不承担页面就绪判断——整页 url、唯一命中、可见、
+ * 尺寸与文字仍由共享的 `waitForPage` / `proveSwupNavigation` 负责。
+ *
+ * 与 `waitForPage` 的分工是刻意的，不是平行判据：这里的探针要依次观察「还有图片」
+ * 「图片已换成 svg」两个中间态，`waitForPage` 的判据（唯一命中 + 可见 + 尺寸 +
+ * 可选精确文字）无法表达中间态，用它只能写成一个瞬间即真的选择器条件，反而丢信息。
+ * 另：`waitForPage` 的就绪助手只由它自己和 `proveSwupNavigation` 安装，这里不调用
+ * 二者，因此也不存在可复用的助手实例。
+ *
  * Playwright 的 waitForFunction 只把注入脚本执行一次；客户端路由跨页时新文档可能
  * 复用同一份 document，注入脚本不再重跑，promise 因此永挂。这里在 Node 侧轮询
  * evaluate：每次都是新的调用，判据始终作用于当前文档。超时抛错，不做固定等待。
@@ -1129,9 +1139,10 @@ async function run() {
 			return dataMatch && assetLoaded;
 		});
 		await safe("真实渲染器生成的图片书封失败后替换为原书 SVG", async () => {
-			// 不手写同书字段：拦截书库数据响应，只把一本书的 coverUrl 改成规范本地
-			// 路径，由真实渲染器写出带 data-nb-* 的图片书封；再中止该资源，让页面
-			// 现有的全局错误监听把它替换为同一本书的程序化 SVG。
+			// 拦截书库数据响应，把一本书的 coverUrl 改成规范本地路径，由真实渲染器在
+			// 书库页写出图片书封；再中止该资源，让页面现有的全局错误监听在前台页面
+			// 走完一次兜底（断言见本站第一条 check）。随后在详情页按 coverImageHTML()
+			// 的输出形状手写夹具，验证同一套监听在详情页也能被触发。
 			const target = { id: "01", title: "百年孤独" };
 			// 书 01 的完整作者列表：详情页逐位列出，SVG 内以 " · " 合并。
 			const authors = ["加西亚·马尔克斯", "范晔 译"];
@@ -1176,6 +1187,7 @@ async function run() {
 			await card.click();
 			// 客户端路由跨页后 waitForFunction 的注入脚本可能不会在新文档重跑，
 			// promise 会一直挂着；这里在 Node 侧轮询 evaluate，每次都作用于当前文档。
+			// 等待的是页内元素状态（详情页标题节点已换成目标书），不是页面就绪。
 			const onDetail = await pollUntil(
 				() =>
 					fallbackPage.evaluate(
@@ -1187,9 +1199,12 @@ async function run() {
 				(reached) => reached,
 				{ timeout: 10000 },
 			);
-			// 详情页由服务端按 books.ts 写出 SVG（不读 data.json），后台脚本也不会
-			// 挂到详情页上，所以这里复刻真实渲染器写出的图片书封：属性集与值全部
-			// 取自拦截后的数据响应，交给页面现有的全局错误监听兜底。
+			// 详情页由服务端按 books.ts 直接写出程序化 SVG，不读 data.json，所以拦截
+			// data.json 的 coverUrl 无法让详情页出现真实渲染器写出的图片书封；详情页
+			// 的后台脚本也不挂在这个路由上。因此这里不调用 coverImageHTML()，而是按
+			// 它的输出形状手写夹具（同名属性、同序值），交给页面现有的全局错误监听兜底。
+			// 夹具只证明「页面监听 + 书封模块」这条链路能在详情页触发，不等于证明了
+			// 渲染器在详情页的真实输出。
 			const injected = await fallbackPage.evaluate((payload) => {
 				const image = document.createElement("img");
 				image.setAttribute("src", payload.src);
@@ -1216,8 +1231,8 @@ async function run() {
 			}, {
 				src: brokenCoverPath,
 				title: target.title,
-				// 同书信息五项：作者保持非空字符串数组（不拼成带分隔符的字符串），
-				// 年份为首版年份整数。
+				// 同书信息五项按 coverImageHTML() 的载荷形状手写：作者保持非空字符串
+				// 数组（不拼成带分隔符的字符串），年份为首版年份整数。
 				identity: JSON.stringify({
 					id: target.id,
 					title: target.title,
@@ -1226,6 +1241,7 @@ async function run() {
 					year: 2011,
 				}),
 			});
+			// 等待的是页内元素状态（夹具图片被全局监听换成 svg），不是页面就绪。
 			const settled = await pollUntil(
 				() =>
 					fallbackPage.evaluate(() => {
@@ -1245,7 +1261,6 @@ async function run() {
 				{ timeout: 5000 },
 			);
 			const coverState = settled.state;
-			await fallbackPage.close();
 			const replacedShown = check(
 				"数据拦截后真实渲染器生成图片书封并触发失败替换",
 				rewrittenCoverUrls === 1 &&
@@ -1277,10 +1292,56 @@ async function run() {
 					text: coverState.text.slice(0, 120),
 				}),
 			);
+			// 下面这条 check 断言的是浏览器计算出的可访问名称，而不是 aria-label 属性
+			// 文本（该属性值仍随报告留档对照），且必须在关闭页面之前读取。
+			// page.accessibility.snapshot() 在 Playwright 1.62 已移除，故用两步：
+			// 1) getByRole('img', { name, exact: true }) 按 Chromium 的 AX 可访问名称
+			//    精确匹配，必须唯一命中；
+			// 2) 用 CDP 读该节点的 AX 属性，要求角色为 img、计算名逐字相等、未被忽略。
+			// 只比对 aria-label 属性时，属性文本正确但未进入可访问树、或被别处覆盖
+			// 名称的情况仍会漏过；两条都要求只会更严，不会放松。锚定在夹具容器内，
+			// 避免与页面里其他 role="img" 节点互相干扰。
+			const nameLocator = fallbackPage
+				.locator("[data-qa-renderer-cover]")
+				.getByRole("img", {
+					name: `《${target.title}》封面`,
+					exact: true,
+				});
+			const nameMatchCount = await nameLocator.count();
+			let axNode = null;
+			if (nameMatchCount === 1) {
+				const cdp = await fallbackPage.context().newCDPSession(fallbackPage);
+				try {
+					const { root } = await cdp.send("DOM.getDocument", { depth: -1 });
+					const { nodeId } = await cdp.send("DOM.querySelector", {
+						nodeId: root.nodeId,
+						selector: "[data-qa-renderer-cover] svg",
+					});
+					const { nodes } = await cdp.send("Accessibility.getPartialAXTree", {
+						nodeId,
+						fetchRelatives: false,
+					});
+					axNode = nodes[0] ?? null;
+				} finally {
+					await cdp.detach().catch(() => {});
+				}
+			}
+			const axRole = axNode?.role?.value ?? null;
+			const axName = axNode?.name?.value ?? null;
+			const axIgnored = axNode?.ignored ?? null;
 			const accessibleName = check(
 				"替换后的 SVG 可访问名称含原书书名",
-				coverState.ariaLabel === `《${target.title}》封面`,
-				JSON.stringify({ ariaLabel: coverState.ariaLabel }),
+				nameMatchCount === 1 &&
+					axRole === "image" &&
+					axName === `《${target.title}》封面` &&
+					axIgnored === false,
+				JSON.stringify({
+					nameMatchCount,
+					axRole,
+					axName,
+					axIgnored,
+					ariaLabelAttribute: coverState.ariaLabel,
+				}),
 			);
 			const authorsKept = check(
 				"替换后的 SVG 保留完整多作者列表",
@@ -1298,6 +1359,8 @@ async function run() {
 				expectedFailures.length === expectedOnly.length,
 				expectedFailures.join(" | ").slice(0, 300),
 			);
+			// 所有检查（含需要活页面的可访问名称）完成后再关闭。
+			await fallbackPage.close();
 			return (
 				replacedShown &&
 				svgReadable &&

@@ -12,7 +12,9 @@
 
 ## 一处测试夹具修正（经协调方授权）
 
-`scripts/nice-books-design-qa.mjs` 第 1200-1228 行的兜底夹具原先手写旧五属性（`data-nb-id/title/author/publisher/year`），而真实渲染器已改为写出 `data-nb-cover-book`。该夹具注释自称“复刻真实渲染器写出的图片书封”，继续手写旧五属性与规格 #1「设计 QA 不得手工拼同书信息」冲突，故只修这一处夹具：改为单个 `data-nb-cover-book`，值由 `JSON.stringify` 生成五项（作者保持数组、年份为整数）。**未改动任何断言**，diff 为 11 增 9 删，全部落在夹具内。
+`scripts/nice-books-design-qa.mjs` 的兜底夹具原先手写旧五属性（`data-nb-id/title/author/publisher/year`），而真实渲染器已改为写出 `data-nb-cover-book`。该夹具注释自称“复刻真实渲染器写出的图片书封”，继续手写旧五属性与规格 #1「设计 QA 不得手工拼同书信息」冲突，故只修这一处夹具：改为单个 `data-nb-cover-book`，值由 `JSON.stringify` 生成五项（作者保持数组、年份为整数）。**未改动任何断言**，全部落在夹具内。
+
+表述更正：该夹具**不是**“用 evaluate 复刻真实渲染器写出的图片书封”，而是**按 `coverImageHTML()` 的输出形状手写夹具**（脚本并未调用 `coverImageHTML()`），由页面现有的全局错误监听兜底。详情页无法由真实渲染器写出图片书封的原因：详情页由服务端按 `books.ts` 直接写出程序化 SVG、不读 `data.json`，拦截 `data.json` 的 `coverUrl` 只影响书库页；详情页的后台脚本也不挂在该路由上。夹具只证明「页面监听 + 书封模块」这条链路能在详情页触发，不等于证明渲染器在详情页的真实输出。
 
 ## 验证（本轮实际执行）
 

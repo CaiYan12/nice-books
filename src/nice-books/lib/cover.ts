@@ -44,7 +44,7 @@ export function resolveCoverUrl(path: unknown): string {
 	if (problem !== null) {
 		throw new Error(`coverUrl 非法（${problem}）：${String(path)}`);
 	}
-return sitePath(path as string);
+	return sitePath(path as string);
 }
 
 /** 图片书封的结构化载荷属性名（与共享标记 data-nb-cover 成对出现）。 */
@@ -66,15 +66,33 @@ export function encodeCoverIdentity(book: CoverIdentity): string {
 	);
 }
 
-function isNonEmptyString(value: unknown): boolean {
-	return typeof value === "string" && value.length > 0;
+function isNonBlankString(value: unknown): boolean {
+	return typeof value === "string" && value.trim().length > 0;
 }
 
 /**
- * `data-nb-cover-book` 属性值 → 同书信息 JSON 文本；不是有效同书信息时返回 null。
- * 五项逐项校验：id/title/publisher 非空字符串、author 为非空且元素非空的字符串数组、year 为整数。
+ * 同书信息的合法年份区间：书籍首版年份是四位数公历年份，0、负数、小数与
+ * 超出区间的值都说明载荷被篡改或写错，不兜底。
  */
-export function readCoverIdentity(encoded: unknown): string | null {
+export const YEAR_MIN = 1000;
+export const YEAR_MAX = 3000;
+
+function isPlausibleYear(value: unknown): value is number {
+	return (
+		typeof value === "number" &&
+		Number.isInteger(value) &&
+		value >= YEAR_MIN &&
+		value <= YEAR_MAX
+	);
+}
+
+/**
+ * `data-nb-cover-book` 属性值 → 同书信息；不是有效同书信息时返回 null。
+ * 五项逐项校验：id/title/publisher 去空白后非空、author 为非空且元素去空白后非空的
+ * 字符串数组、year 为 1000–3000 之间的整数。通过校验即直接返回同书信息，
+ * 调用方无需再次解析。
+ */
+export function readCoverIdentity(encoded: unknown): CoverIdentity | null {
 	if (typeof encoded !== "string") return null;
 	let parsed: unknown;
 	try {
@@ -86,24 +104,25 @@ export function readCoverIdentity(encoded: unknown): string | null {
 		return null;
 	const identity = parsed as Record<string, unknown>;
 	if (
-		!isNonEmptyString(identity.id) ||
-		!isNonEmptyString(identity.title) ||
-		!isNonEmptyString(identity.publisher) ||
+		!isNonBlankString(identity.id) ||
+		!isNonBlankString(identity.title) ||
+		!isNonBlankString(identity.publisher) ||
 		!Array.isArray(identity.author) ||
 		identity.author.length === 0 ||
-		!identity.author.every(isNonEmptyString) ||
-		typeof identity.year !== "number" ||
-		!Number.isInteger(identity.year)
+		!identity.author.every(isNonBlankString) ||
+		!isPlausibleYear(identity.year)
 	) {
 		return null;
 	}
-	return JSON.stringify({
-		id: identity.id,
-		title: identity.title,
-		author: identity.author,
-		publisher: identity.publisher,
-		year: identity.year,
-	});
+	// 只取五项：载荷里的其他字段不进入同书信息。校验已收窄到 string / string[] / number。
+	const { id, title, author, publisher, year } = identity as {
+		id: string;
+		title: string;
+		author: string[];
+		publisher: string;
+		year: number;
+	};
+	return { id, title, author, publisher, year };
 }
 
 type Palette = { bg: string; fg: string; accent: string; line: string };
@@ -302,5 +321,5 @@ export function coverSvgFromImage(read: CoverAttributeReader): string | null {
 	if (read("data-nb-cover") === null) return null;
 	const identity = readCoverIdentity(read(COVER_PAYLOAD_ATTRIBUTE));
 	if (identity === null) return null;
-	return generateCoverSvg(JSON.parse(identity) as CoverIdentity);
+	return generateCoverSvg(identity);
 }

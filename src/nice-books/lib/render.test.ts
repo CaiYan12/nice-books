@@ -96,7 +96,7 @@ test("图片书封由书封模块写出共享标记与单一结构化载荷，�
 	);
 	const payload = html.match(/data-nb-cover-book="([^"]*)"/)?.[1] ?? "";
 	assert.doesNotMatch(payload, /</);
-	assert.equal(
+	assert.deepEqual(
 		readCoverIdentity(
 			payload
 				.replace(/&#39;/g, "'")
@@ -105,13 +105,13 @@ test("图片书封由书封模块写出共享标记与单一结构化载荷，�
 				.replace(/&lt;/g, "<")
 				.replace(/&amp;/g, "&"),
 		),
-		JSON.stringify({
+		{
 			id: book.id,
 			title: book.title,
 			author: book.author,
 			publisher: book.publisher,
 			year: book.firstEdition.year,
-		}),
+		},
 	);
 });
 
@@ -126,7 +126,7 @@ test("图片书封载荷可让同书兜底重建与直接程序化生成逐字�
 			.replace(/&gt;/g, ">")
 			.replace(/&lt;/g, "<")
 			.replace(/&amp;/g, "&");
-		const identity = JSON.parse(readCoverIdentity(decoded)!);
+		const identity = readCoverIdentity(decoded)!;
 		assert.equal(
 			generateCoverSvg(identity),
 			generateCoverSvg(coverIdentityOf(book)),

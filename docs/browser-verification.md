@@ -114,7 +114,11 @@ Windows 11、Node.js 24.18.0、headless Chromium 151.0.7922.34 上，`test:brows
 
 工单 #5 把图片书封的内部载荷从五个 `data-nb-*` 属性收敛为单个 `data-nb-cover-book`（五项 JSON：`id`、`title`、`author` 字符串数组、`publisher`、`year` 整数），并移除了旧五属性的读取。
 
-`scripts/nice-books-design-qa.mjs` 的「真实渲染器生成的图片书封失败后替换为原书 SVG」一组，会在详情页用 `evaluate` 复刻真实渲染器写出的图片书封。其注释声明该夹具「复刻真实渲染器写出的图片书封」，但此前仍在手写旧五属性，与规格 #1「设计 QA 不得手工拼同书信息」相悖。本次只更新这一处夹具：改为写出单个 `data-nb-cover-book`，值由 `JSON.stringify` 生成同构五项；**未改动任何断言**。
+`scripts/nice-books-design-qa.mjs` 的「真实渲染器生成的图片书封失败后替换为原书 SVG」一组，会在详情页用 `evaluate` **按 `coverImageHTML()` 的输出形状手写夹具**（`src`、`alt`、`width`/`height`、`loading`/`decoding`、`class`、`data-nb-cover`、`data-nb-cover-book`），再由页面现有的全局错误监听完成同书兜底。这个夹具**不是**真实渲染器写出的标记：脚本没有调用 `coverImageHTML()`，五项载荷由 `JSON.stringify` 在脚本里手写。
+
+之所以无法由真实渲染器的输出形状自然得到：详情页由服务端按 `books.ts` 直接写出程序化 SVG，不读 `data.json`，因此拦截 `data.json` 的 `coverUrl` 只影响书库页；详情页的后台脚本也不会挂到该路由上，无法在详情页原生渲染图片书封。所以夹具只在详情页手工注入，用于验证「页面现有全局监听 + 书封模块」这条兜底链路本身。
+
+其注释此前自称「复刻真实渲染器写出的图片书封」，且仍在手写旧五属性，与规格 #1「设计 QA 不得手工拼同书信息」相悖。本次只更新这一处夹具：改为写出单个 `data-nb-cover-book`，值由 `JSON.stringify` 生成同构五项；**未改动任何断言**。
 
 维护该夹具时须保持两点：载荷字段名与值必须与 `coverImageHTML()` 的实际输出同构；断言（替换后可见、`role="img"`、`aria-label` 为《书名》封面、文本含全部作者）不得为让测试变绿而放松。
 

@@ -34,7 +34,9 @@
 
 ## 技术约束
 
-书封路径只有一份契约（`GLOSSARY.md`「书封路径」）：`coverUrl` 保存 `/covers/01.jpg` 这类不含部署基路径的站内本地路径，`lib/cover.ts` 的 `resolveCoverUrl()` 在呈现时添加一次基路径得到 `/nice-books/covers/01.jpg`，非法值由数据校验与解析器明确拒绝，不自动纠正；`coverUrl` 为 `null` 时仍直接输出程序化 SVG，书封外壳与几何不变。共享 render 字符串构造器同时服务 SSR 与客户端；独立壳与 Book/data.json/访问级随机/Pagefind 忽略语义保持。GSAP仅用于 books 主书时间线，其余反馈CSS/原生动画。页面替换前统一取消活动动画、请求与延时，初始化仍经共享入口和 `astro:page-load`。浏览器减少动态效果时取消位移、倾斜和级联延时；hover仅在精确指针生效。无 WebGL、滚动劫持或常驻漂浮。
+书封路径只有一份契约（`GLOSSARY.md`「书封路径」）：`coverUrl` 保存 `/covers/01.jpg` 这类不含部署基路径的站内本地路径，`lib/cover.ts` 的 `resolveCoverUrl()` 在呈现时添加一次基路径得到 `/nice-books/covers/01.jpg`，非法值由数据校验与解析器明确拒绝，不自动纠正；`coverUrl` 为 `null` 时仍直接输出程序化 SVG，书封外壳与几何不变。
+
+书封内部的唯一所有者是 `lib/cover.ts`：程序化生成器只接收五项**同书信息**（`CoverIdentity`：`id`、`title`、`author` 字符串数组、`publisher`、`year` 首版年份整数），既不读简介、荐语、摘抄、标签、推荐位，也不读 `coverUrl` 或版次文案。图片书封由 `coverImageHTML()` 写出共享标记 `data-nb-cover` 与单一载荷 `data-nb-cover-book`，`render.ts` 只保留 Book3D 外壳并把内部内容交给书封模块。全局错误监听只识别 `data-nb-cover`，在首次图片失败时惰性动态导入书封模块，由它解析并校验载荷后重建同书 SVG；载荷缺失或无效时保持失败图片原样，不猜测、不借用其他书。共享 render 字符串构造器同时服务 SSR 与客户端；独立壳与 Book/data.json/访问级随机/Pagefind 忽略语义保持。GSAP仅用于 books 主书时间线，其余反馈CSS/原生动画。页面替换前统一取消活动动画、请求与延时，初始化仍经共享入口和 `astro:page-load`。浏览器减少动态效果时取消位移、倾斜和级联延时；hover仅在精确指针生效。无 WebGL、滚动劫持或常驻漂浮。
 
 ## 原博客迁移前验收记录（历史数据，不代表本仓库本轮验收）
 

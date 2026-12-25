@@ -25,3 +25,4 @@
 | 2026-12-25 | [Smoke 错误判定统一](2026-12-25-smoke-error-judgment.md) | 浏览器错误判定深化，smoke 终局汇总与故障注入对照 |
 | 2026-12-25 | [书库初始化尝试与重试](2026-12-25-archive-retry-lifecycle.md) | 失败与离页共用释放、失败态收敛、URL 恢复与重试边界验收 |
 | 2026-12-25 | [页面就绪快照统一](2026-12-25-readiness-snapshot.md) | 直达/刷新与 Swup 共用同次快照判据，双入口正反例与真实页面验收 |
+| 2026-12-26 | [书封同书信息与兜底](2026-12-26-cover-identity-fallback.md) | 窄类型 CoverIdentity、data-nb-cover-book 载荷、惰性委托兜底与旧接口移除 |

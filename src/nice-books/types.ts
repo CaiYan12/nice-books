@@ -5,6 +5,18 @@ export interface FirstEdition {
 	edition: string;
 }
 
+/**
+ * 同书信息：程序化书封（含同书兜底）真正依赖的五项原书身份，见 GLOSSARY.md「同书信息」。
+ * `author` 为非空字符串数组（译者/续者以「xx 译」等并入），`year` 为首版年份整数。
+ */
+export interface CoverIdentity {
+	id: string;
+	title: string;
+	author: string[];
+	publisher: string;
+	year: number;
+}
+
 export interface Book {
 	/** 藏书编号，两位数字符串；URL 为 /nice-books/:id/ */
 	id: string;

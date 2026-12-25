@@ -66,6 +66,8 @@ pnpm capture:nice-books-baseline
 - `src/nice-books/lib/render.ts` 同时生成服务端页面和客户端重绘的标记；不要在 Astro 页面中再维护第二套书卡 HTML。
 - 发布基路径由 `src/config.ts` 的 `siteConfig.basePath` 提供。内部页面、数据请求和公共资源路径使用 `sitePath()`，并与 `astro.config.mjs` 的 `base` 保持一致。
 - 书目 `coverUrl` 是书封路径：只写站内本地路径如 `/covers/01.jpg`，不含部署基路径。合法性与地址解析的唯一实现是 `src/nice-books/lib/cover.ts` 的 `isCoverPath()` 与 `resolveCoverUrl()`；后者为呈现补上且只补一次 `/nice-books`，非法输入直接抛错。`books.ts` 的 `assertBooksValid()`、`render.ts` 与单测共用这一判断，不得在别处另写路径规则或自动去前缀。
+- 书封模块 `src/nice-books/lib/cover.ts` 是书封路径与同书信息的唯一所有者。程序化书封生成器 `generateCoverSvg()` / `coverShellColor()` 只接收五项同书信息 `CoverIdentity`（`id`、`title`、`author` 字符串数组、`publisher`、`year` 首版年份整数，见 `types.ts`），不再伪造整本 `Book`；`render.ts` 的 `coverIdentityOf(book)` 是 `Book` 到 `CoverIdentity` 的唯一转换点。
+- 图片书封标记由 `coverImageHTML()` 写出，带共享标记 `data-nb-cover` 与单一结构化载荷 `data-nb-cover-book`（五项 JSON，无版本号）。写出端 `encodeCoverIdentity()` 负责序列化与 HTML 属性转义；读取端 `readCoverIdentity()` 校验五项，`coverSvgFromImage()` 据此重建原书程序化书封。载荷缺失或无效时返回 `null`，保持失败图片原样，不猜测、不借用其他书。**不得**重新引入 `data-nb-id`/`title`/`author`/`publisher`/`year` 五属性，或按 ` · ` 拼接再拆分作者的旧接口。
 - `src/nice-books/scripts/main.ts` 负责三页共享初始化；页面进入时响应 `astro:page-load`，离页时由共享清理器响应 `astro:before-swap`，保持 Swup 切页、后退和请求/动画清理行为。
 - `src/nice-books/styles/books.css` 与 `tailwind.config.cjs` 独立维护 Nice Books 样式。设计 token 和页面约定见 [`docs/nice-books-design.md`](docs/nice-books-design.md)。
 - 头像图标由 `public/images/avatar.webp` 提供；思源黑体与 JetBrains Mono 由项目依赖提供。书宋和摘抄手写字体沿用页面中的现有字体服务地址。

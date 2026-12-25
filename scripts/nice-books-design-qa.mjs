@@ -1200,11 +1200,8 @@ async function run() {
 				image.setAttribute("decoding", "async");
 				image.setAttribute("class", "h-full w-full object-contain");
 				image.setAttribute("data-nb-cover", "");
-				image.setAttribute("data-nb-id", payload.id);
-				image.setAttribute("data-nb-title", payload.title);
-				image.setAttribute("data-nb-author", payload.authors);
-				image.setAttribute("data-nb-publisher", payload.publisher);
-				image.setAttribute("data-nb-year", payload.year);
+				// 与真实渲染器 coverImageHTML() 写出的单一载荷同构：五项 JSON，无版本号。
+				image.setAttribute("data-nb-cover-book", payload.identity);
 				const frame = document.createElement("div");
 				frame.className = "nb-cover nb-cover--hero";
 				frame.setAttribute("data-qa-renderer-cover", "");
@@ -1219,10 +1216,15 @@ async function run() {
 			}, {
 				src: brokenCoverPath,
 				title: target.title,
-				id: target.id,
-				authors: authors.join(" · "),
-				publisher: "南海出版公司",
-				year: "2011",
+				// 同书信息五项：作者保持非空字符串数组（不拼成带分隔符的字符串），
+				// 年份为首版年份整数。
+				identity: JSON.stringify({
+					id: target.id,
+					title: target.title,
+					author: authors,
+					publisher: "南海出版公司",
+					year: 2011,
+				}),
 			});
 			const settled = await pollUntil(
 				() =>

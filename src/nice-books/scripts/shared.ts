@@ -159,9 +159,10 @@ export function bindShuffle(
 }
 
 /**
- * 封面加载失败兜底（docs/nice-books-design.md「字体与组件」）：捕获阶段监听 img error，
- * 依据 data-nb-* 属性重新生成确定性 SVG 替换。document 级监听只在
- * 模块顶层注册（本模块被页面脚本导入一次即注册一次）。
+ * 同书兜底（GLOSSARY.md「同书兜底」）：捕获阶段监听 img error，只识别共享标记
+ * data-nb-cover，并把读取载荷、校验与重建全部委托给书封模块；这里不读同书字段、
+ * 不拼生成参数。兜底能力只在首次图片失败时动态导入，页面初始化不承担该成本。
+ * document 级监听只在模块顶层注册（本模块被页面脚本导入一次即注册一次）。
  */
 let coverFallbackBound = false;
 export function bindCoverFallback(): void {
@@ -176,18 +177,12 @@ export function bindCoverFallback(): void {
 				!target.hasAttribute("data-nb-cover")
 			)
 				return;
-			const { nbId, nbTitle, nbAuthor, nbPublisher, nbYear } =
-				target.dataset;
-			if (!nbId || !nbTitle || !nbAuthor || !nbPublisher || !nbYear)
-				return;
-			import("../lib/cover").then(({ coverFromParts }) => {
-				target.outerHTML = coverFromParts(
-					nbId,
-					nbTitle,
-					nbAuthor,
-					nbPublisher,
-					Number(nbYear),
-				);
+			// 惰性导入：只有真正发生图片失败才加载兜底能力。
+			void import("../lib/cover").then(({ coverSvgFromImage }) => {
+				if (!target.isConnected) return;
+				const svg = coverSvgFromImage((name) => target.getAttribute(name));
+				if (svg === null) return;
+				target.outerHTML = svg;
 			});
 		},
 		true,

@@ -15,6 +15,7 @@
 - 页面资源通过 [shared.ts](src/nice-books/scripts/shared.ts) 的 `registerPageCleanup()` 登记，在 `astro:before-swap` 取消请求、计时器及动画，结束未完成的操作并释放初始化守卫。维护时覆盖中途离页、后退、重复进入和失败重试。减少动效复用 [prefersReducedMotion()](src/utils/runtime/reduced-motion.ts)，按每次调用即时查询。
 - 视觉遵循[私人藏书桌设计](docs/nice-books-design.md)，优先复用本站 [components](src/nice-books/components)、[books.css](src/nice-books/styles/books.css) 和现有标记。暖纸、墨色、印章红及链接蓝均取自 `--nb-*` token，utility 映射见 [tailwind.config.cjs](tailwind.config.cjs)。
 - 书体几何、封面家族分别由 [book-geometry.ts](src/nice-books/lib/book-geometry.ts)、[display.ts](src/nice-books/lib/display.ts) 持有。保留图片失败后的同书 SVG 兜底、`[hidden]` 语义、焦点层叠和减少动效行为。新增视觉细节沿用本站纸墨资产，具体尺寸与交互边界先查设计文档。
+- 书封路径、同书信息（`CoverIdentity`）与图片书封标记由 [cover.ts](src/nice-books/lib/cover.ts) 唯一持有：`render.ts` 只负责 Book3D 外壳，错误监听只识别 `data-nb-cover` 并惰性委托书封模块。不得恢复 `coverFromParts()` 或 `data-nb-id/title/author/publisher/year` 五属性。
 
 ## 命令与验证
 

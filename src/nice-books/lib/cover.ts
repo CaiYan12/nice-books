@@ -1,14 +1,17 @@
 /**
  * 书封模块：书封路径判断与地址解析的唯一实现，以及四个独立构图的确定性程序书封。
- * 路径规则见 GLOSSARY.md「书封路径」：coverUrl 只保存不含部署基路径的站内本地路径。
+ * 路径与身份契约见 GLOSSARY.md「书封路径」「同书信息」「同书兜底」：
+ * coverUrl 只保存不含部署基路径的站内本地路径；图片书封的标记、同书信息载荷
+ * 的写出与读取校验也归这里，渲染层只嵌入产物。
  */
-import type { Book } from "../types";
+import type { CoverIdentity } from "../types";
 import { siteConfig, sitePath } from "../../config";
 import { coverFamilyForId, type CoverFamily } from "./display";
 import { escapeMarkup as escapeXml } from "./escape-markup";
 
 export { COVER_FAMILY_BY_ID, coverFamilyForId } from "./display";
 export type { CoverFamily } from "./display";
+export type { CoverIdentity } from "../types";
 
 /**
  * 书封路径判断：唯一实现，书目校验、渲染与测试共用。
@@ -41,7 +44,66 @@ export function resolveCoverUrl(path: unknown): string {
 	if (problem !== null) {
 		throw new Error(`coverUrl 非法（${problem}）：${String(path)}`);
 	}
-	return sitePath(path as string);
+return sitePath(path as string);
+}
+
+/** 图片书封的结构化载荷属性名（与共享标记 data-nb-cover 成对出现）。 */
+export const COVER_PAYLOAD_ATTRIBUTE = "data-nb-cover-book";
+
+/**
+ * 同书信息 → `data-nb-cover-book` 属性值：恰好五项、无版本号；
+ * 同时完成 JSON 序列化与 HTML 属性转义。
+ */
+export function encodeCoverIdentity(book: CoverIdentity): string {
+	return escapeXml(
+		JSON.stringify({
+			id: book.id,
+			title: book.title,
+			author: book.author,
+			publisher: book.publisher,
+			year: book.year,
+		}),
+	);
+}
+
+function isNonEmptyString(value: unknown): boolean {
+	return typeof value === "string" && value.length > 0;
+}
+
+/**
+ * `data-nb-cover-book` 属性值 → 同书信息 JSON 文本；不是有效同书信息时返回 null。
+ * 五项逐项校验：id/title/publisher 非空字符串、author 为非空且元素非空的字符串数组、year 为整数。
+ */
+export function readCoverIdentity(encoded: unknown): string | null {
+	if (typeof encoded !== "string") return null;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(encoded);
+	} catch {
+		return null;
+	}
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+		return null;
+	const identity = parsed as Record<string, unknown>;
+	if (
+		!isNonEmptyString(identity.id) ||
+		!isNonEmptyString(identity.title) ||
+		!isNonEmptyString(identity.publisher) ||
+		!Array.isArray(identity.author) ||
+		identity.author.length === 0 ||
+		!identity.author.every(isNonEmptyString) ||
+		typeof identity.year !== "number" ||
+		!Number.isInteger(identity.year)
+	) {
+		return null;
+	}
+	return JSON.stringify({
+		id: identity.id,
+		title: identity.title,
+		author: identity.author,
+		publisher: identity.publisher,
+		year: identity.year,
+	});
 }
 
 type Palette = { bg: string; fg: string; accent: string; line: string };
@@ -64,7 +126,7 @@ const PALETTES: Record<CoverFamily, readonly Palette[]> = {
 	],
 };
 
-function paletteFor(book: Book): Palette {
+function paletteFor(book: CoverIdentity): Palette {
 	const idNumber = Math.abs(Number.parseInt(book.id, 10) || 0);
 	const paletteIndex = (idNumber % 10) + Math.floor(idNumber / 10);
 	const family = coverFamilyForId(book.id);
@@ -72,7 +134,7 @@ function paletteFor(book: Book): Palette {
 }
 
 /** 让伪 3D 后封与书脊继承程序封面的主色。 */
-export function coverShellColor(book: Book): string {
+export function coverShellColor(book: CoverIdentity): string {
 	return paletteFor(book).bg;
 }
 
@@ -200,12 +262,12 @@ function titleMarkup(family: CoverFamily, title: string, p: Palette): string {
 		.join("");
 }
 
-export function generateCoverSvg(book: Book): string {
+export function generateCoverSvg(book: CoverIdentity): string {
 	const family = coverFamilyForId(book.id);
 	const p = paletteFor(book);
 	const title = book.title;
 	const authorLine = book.author.join(" · ");
-	const bottom = `${book.publisher} · ${book.firstEdition.year}`;
+	const bottom = `${book.publisher} · ${book.year}`;
 	const parts = [
 		`<rect x="0" y="0" width="300" height="450" fill="${p.bg}"/>`,
 		frame(family, p),
@@ -218,24 +280,27 @@ export function generateCoverSvg(book: Book): string {
 	return `<svg viewBox="0 0 300 450" role="img" aria-label="《${escapeXml(title)}》封面">${parts}</svg>`;
 }
 
-/** 从封面 <img> 的 data-* 兜底属性重建 SVG。 */
-export function coverFromParts(
-	id: string,
-	title: string,
-	authorLine: string,
-	publisher: string,
-	year: number,
-): string {
-	return generateCoverSvg({
-		id,
-		title,
-		author: authorLine.split(" · "),
-		publisher,
-		firstEdition: { year, edition: "第一版" },
-		coverUrl: null,
-		description: "",
-		recommendationReason: "",
-		tags: [],
-		featured: false,
-	});
+/**
+ * 图片书封标记：共享标记 `data-nb-cover` 加单一结构化载荷 `data-nb-cover-book`。
+ * 图片地址由调用方给出（已解析的公开地址），这里只负责标记与转义。
+ */
+export function coverImageHTML(book: CoverIdentity, src: string): string {
+	return (
+		`<img src="${escapeXml(src)}" alt="《${escapeXml(book.title)}》封面" width="300" height="450" loading="lazy" decoding="async" class="h-full w-full object-contain"` +
+		` data-nb-cover ${COVER_PAYLOAD_ATTRIBUTE}="${encodeCoverIdentity(book)}">`
+	);
+}
+
+/** 读取被标记元素的单个 HTML 属性（浏览器解码后的值）。 */
+export type CoverAttributeReader = (name: string) => string | null;
+
+/**
+ * 同书兜底：从失败图片读出有效载荷并重建原书程序化书封。
+ * 载荷缺失或无效时返回 null——监听器据此保持失败图片原样，不猜测、不借用其他书。
+ */
+export function coverSvgFromImage(read: CoverAttributeReader): string | null {
+	if (read("data-nb-cover") === null) return null;
+	const identity = readCoverIdentity(read(COVER_PAYLOAD_ATTRIBUTE));
+	if (identity === null) return null;
+	return generateCoverSvg(JSON.parse(identity) as CoverIdentity);
 }

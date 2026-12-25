@@ -109,3 +109,15 @@ Windows 11、Node.js 24.18.0、headless Chromium 151.0.7922.34 上，`test:brows
 - [x] 构建预览 `http://127.0.0.1:4323/nice-books/`：`pnpm qa:nice-books-browser` 8 项全部 PASS，报告为 `output/nice-books-browser/2026-12-25T13-15-26.922Z/report.json`；直达与刷新首页、书库、详情和 404 通过新 `waitForPage`，相关详情、后退、404 返回与错误判定继续通过。
 - [x] `pnpm smoke:nice-books` 为 88/88、退出码 0；全程无浏览器错误，外部 CDN 失败 0 项，既有 Swup 切页、后退、首次进入书库及书库重试边界旅程继续通过。
 - [x] `pnpm check` 为 0 errors、0 warnings、219 hints。`pnpm build` 退出码 0，包含业务单测 52/52，生成 73 页。`pnpm verify:pages-artifact` 通过：72 个业务页面、70 个书籍路由、72 个 sitemap URL、1476 个同源 URL 引用、107 个 CSS 引用。
+
+## 2026-12-26 设计 QA 书封兜底夹具随契约更新
+
+工单 #5 把图片书封的内部载荷从五个 `data-nb-*` 属性收敛为单个 `data-nb-cover-book`（五项 JSON：`id`、`title`、`author` 字符串数组、`publisher`、`year` 整数），并移除了旧五属性的读取。
+
+`scripts/nice-books-design-qa.mjs` 的「真实渲染器生成的图片书封失败后替换为原书 SVG」一组，会在详情页用 `evaluate` 复刻真实渲染器写出的图片书封。其注释声明该夹具「复刻真实渲染器写出的图片书封」，但此前仍在手写旧五属性，与规格 #1「设计 QA 不得手工拼同书信息」相悖。本次只更新这一处夹具：改为写出单个 `data-nb-cover-book`，值由 `JSON.stringify` 生成同构五项；**未改动任何断言**。
+
+维护该夹具时须保持两点：载荷字段名与值必须与 `coverImageHTML()` 的实际输出同构；断言（替换后可见、`role="img"`、`aria-label` 为《书名》封面、文本含全部作者）不得为让测试变绿而放松。
+
+- [x] 构建预览 `http://127.0.0.1:4323/nice-books/`：`pnpm qa:nice-books-design` 为 71 PASS / 0 FAIL、退出码 0，其中「数据拦截后真实渲染器生成图片书封并触发失败替换」「替换后的同书 SVG 可见可读」「替换后的 SVG 可访问名称含原书书名」「替换后的 SVG 保留完整多作者列表」全部 PASS。
+- [x] `pnpm smoke:nice-books` 为 91/91；`pnpm test:nice-books` 为 80/80；`pnpm check` 为 0 errors、0 warnings、3 hints；`pnpm build` 退出码 0，生成 73 页。
+- [x] 修正前同一套件为 67 PASS / 4 FAIL，失败项即上述四条；同一基线（`d95bdb8`）在同一 worktree 为 71/0，确认差异来自夹具落后于新契约而非断言缺陷。

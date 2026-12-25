@@ -1,26 +1,63 @@
 import assert from "node:assert/strict";
 
+function expectedPageUrl(page, url) {
+	assert.equal(typeof url, "string", "Page URL must be a string");
+	return new URL(url, page.url()).href;
+}
+
+// Serialized by Playwright for both direct checks and one-time page installation.
+function installOrCheckReadiness({
+	expectedUrl,
+	selector,
+	text,
+	installOnly = false,
+}) {
+	if (typeof window.__niceBooksReadinessSnapshot !== "function") {
+		window.__niceBooksReadinessSnapshot = ({ expectedUrl, selector, text }) => {
+			if (location.href !== expectedUrl) return false;
+			const matches = Array.from(document.querySelectorAll(selector));
+			if (matches.length !== 1) return false;
+			const target = matches[0];
+			const style = getComputedStyle(target);
+			const { width, height } = target.getBoundingClientRect();
+			if (
+				!target.checkVisibility() ||
+				style.visibility !== "visible" ||
+				width <= 0 ||
+				height <= 0
+			)
+				return false;
+			if (text !== undefined && (target.textContent ?? "").trim() !== text)
+				return false;
+			return true;
+		};
+	}
+	if (installOnly) return true;
+	return window.__niceBooksReadinessSnapshot({ expectedUrl, selector, text });
+}
+
+async function ensureReadinessProbe(page) {
+	await page.evaluate(installOrCheckReadiness, { installOnly: true });
+}
+
 export async function waitForPage(
 	page,
 	{ url, selector, text, timeout = 30000 },
 ) {
-	await page.waitForURL(url, { waitUntil: "domcontentloaded", timeout });
-	await page.locator(selector).waitFor({ state: "visible", timeout });
-	if (text !== undefined) {
-		await page.waitForFunction(
-			({ selector, text }) =>
-				document.querySelector(selector)?.textContent?.trim() === text,
-			{ selector, text },
-			{ timeout },
-		);
-	}
+	const expectedUrl = expectedPageUrl(page, url);
+	await page.waitForFunction(
+		installOrCheckReadiness,
+		{ expectedUrl, selector, text },
+		{ timeout },
+	);
 }
 
 export async function proveSwupNavigation(
 	page,
 	{ action, url, selector, text, timeout = 30000 },
 ) {
-	const expectedUrl = new URL(url, page.url()).href;
+	const expectedUrl = expectedPageUrl(page, url);
+	await ensureReadinessProbe(page);
 	await page.waitForFunction(
 		() => typeof window.swup?.hooks?.on === "function",
 		null,
@@ -81,22 +118,17 @@ export async function proveSwupNavigation(
 				}
 				if (
 					state.visits <= before.visits ||
-					state.completedUrl !== expectedUrl ||
-					current.url !== expectedUrl
+					state.completedUrl !== expectedUrl
 				) {
 					return false;
 				}
-				const [target, duplicate] = document.querySelectorAll(selector);
-				if (
-					duplicate ||
-					!target?.checkVisibility() ||
-					getComputedStyle(target).visibility !== "visible" ||
-					(text !== undefined && target.textContent.trim() !== text)
-				) {
-					return false;
-				}
-				const { width, height } = target.getBoundingClientRect();
-				return width > 0 && height > 0 ? current : false;
+				return window.__niceBooksReadinessSnapshot({
+					expectedUrl,
+					selector,
+					text,
+				})
+					? current
+					: false;
 			},
 			{ before, expectedUrl, selector, text },
 			{ timeout },

@@ -28,8 +28,8 @@ smoke 的浏览器错误由 `observeErrors` 从旅程开始一直采集到结束
 
 ## 可复用接口
 
-- `waitForPage(page, { url, selector, text, timeout })` 依次等待目标 URL、可见节点和调用方提供的精确文本，供直接加载或刷新后的检查使用。详情使用 `article h1` 与目标书名，避免把书库的共享标题节点当作详情完成。
-- `proveSwupNavigation(page, { action, url, selector, text, timeout })` 等待 `window.swup.hooks.on` 就绪后执行操作，将新的 `visit:end` 目标与预期 URL 匹配，包含查询参数和片段。随后在同一浏览器检查中确认地址仍匹配、CSS 选择器唯一命中可见节点、文本符合调用方预期，并返回该次前后快照。文档 UUID 或 `performance.timeOrigin` 变化时直接报告相应错误。操作期间新增 document 请求必须为零，失败或中止的请求同样计入。报告同时保留请求和响应记录。
+- `waitForPage(page, { url, selector, text, timeout })` 在一次同步快照中等待页面就绪：当前地址等于规范化后的完整目标地址（含查询与片段）、选择器恰好命中一个可见且有实际尺寸的节点，提供 `text` 时该节点的 `textContent.trim()` 精确匹配。`url` 接受绝对或相对字符串；`timeout` 是整个联合等待的统一预算。供直接加载或刷新后的检查使用；详情使用 `article h1` 与目标书名，避免把书库的共享标题节点当作详情完成。
+- `proveSwupNavigation(page, { action, url, selector, text, timeout })` 等待 `window.swup.hooks.on` 就绪后执行操作，将新的 `visit:end` 目标与预期 URL 匹配，包含查询参数和片段。目标页面条件复用与 `waitForPage` 相同的就绪快照判据；Swup 导航证据独立确认访问完成、仍是同一文档（UUID 与 `performance.timeOrigin` 不变）且操作期间新增 document 请求为零，失败或中止的请求同样计入。返回该次前后快照，报告同时保留请求和响应记录。
 - `observeErrors(pages, options)` 是 smoke 与严格旅程共用的浏览器错误判定 module。`pages` 可为单页或页面数组，返回 `{ observe(page), snapshot(), judge() }`：`observe(page)` 把旅程中后来创建的页面（如 reduced-motion 页）幂等并入同一次判定；`snapshot()` 返回原始证据 `http`、`consoleErrors`、`pageErrors`、`requestFailures` 与 `ok`；`judge()` 返回 `{ ok, failures, externalFailures, report }`，可重复调用且结果稳定。`options.expectedHttpErrors` 以完整 URL、状态码与资源类型精确匹配例外，每项对应一个 HTTP 响应；只有同 URL 已记录预期响应且文本符合该状态的 Chromium 资源错误才归入预期 console。`options.classifyRequestFailure({ url, error })` 可把调用方声明的外部请求失败归入 `externalFailures`（返回类别字符串即放行，返回 `null` 或 `undefined` 算失败），与同 URL 的 `Failed to load resource: net::ERR_…` console 资源错误一并放行；模块本身不内置域名策略。脚本异常、其余 HTTP ≥400、console 错误和请求失败都使 `judge().ok` 为 false。旧调用 `observeErrors(page, expectedHttpErrors)` 仍兼容。当前严格旅程的例外仅为 `/99/` 的 document/fetch 404；smoke 另把主机名为 `jsdelivr.net` 或其子域的请求失败声明为 `external`，单列计数、不计 FAIL。
 - `readRenderedFonts(page, selector, timeout)` 要求唯一、可见且含文本的节点，通过 Chromium CDP `CSS.getPlatformFontsForNode` 取得实际绘制字体、custom 标记和 glyph 数。报告保留浏览器给出的 family 名称与本机字体命中结果。跨平台复验使用同一文本采样节点。
 
@@ -97,3 +97,15 @@ Windows 11、Node.js 24.18.0、headless Chromium 151.0.7922.34 上，`test:brows
 - [x] 原有 smoke 的首次 `data.json` 503 后重试恢复 12 本检查继续通过；`pnpm qa:nice-books-design` 为 67/67、退出码 0，包含「书库重试后恢复数据且解除错误状态」（`count=12`）、Swup 中断后计时/动画清理与页面运行期间无未预期错误。
 - [x] `pnpm test:browser-tools` 为 12/12；`pnpm test:nice-books` 为 52/52。`pnpm check` 为 0 errors、0 warnings、219 hints。`pnpm build` 退出码 0，生成 73 页。`pnpm verify:pages-artifact` 通过：72 个业务页面、70 个书籍路由、72 个 sitemap URL、1476 个同源 URL 引用、107 个 CSS 引用。
 - [x] `pnpm qa:nice-books-browser` 在构建预览 8 项全部 PASS，报告为 `output/nice-books-browser/2026-12-25T12-49-22.744Z/report.json`；真实 404、往返和浏览器错误判定继续通过。
+
+## 2026-12-25 页面就绪快照统一
+
+基线提交 `9c6c72ca310875419fd2c019dc1d7d9e341a46f2`，Node.js 26.13.1、pnpm 10.26.2、Playwright 1.62.1 的 headless Chromium。`scripts/lib/browser-proof.mjs` 以私有浏览器侧助手 `__niceBooksReadinessSnapshot` 维护唯一判据：`waitForPage` 在单个受 `timeout` 约束的浏览器侧等待中按需安装助手并检查完整 URL、选择器唯一命中、可见且有实际尺寸、可选精确文字，新文档会自动重装；`proveSwupNavigation` 幂等安装后，在目标访问完成且文档身份未变时调用同一助手，仍独立核对整页 document 请求。两个入口都只接受字符串 `url`。仅修改验收探针、回归和文档，不改生产页面。
+
+- [x] 先红后绿：旧 `waitForPage` 在新增“目标文字到达同时改错地址、隐藏标题、复制标题”三例时，`pnpm test:browser-tools` 为 12/15、退出码 1，三例均报 `Missing expected rejection`；改用联合快照后转绿。
+- [x] 最终 `pnpm test:browser-tools` 为 34/34、退出码 0。两种入口都验证：正常延迟写入预期文字通过；文字到达同时改错地址、隐藏或复制节点被拒绝；无预期文字时唯一可见且有尺寸的节点通过；`hidden` 属性、计算样式 `visibility:hidden`、重复匹配（含一个可见加一个隐藏重复）、零宽与零高节点被拒绝。相对地址按当前页面解析，查询与片段必须精确匹配；实际文字仅 `trim()` 后精确匹配，子串不通过；`url` 非字符串（正则或函数）在两种入口都直接拒绝。
+- [x] 等待期间发生整页导航到已就绪目标时，`waitForPage` 在新文档重新安装私有助手并正常通过，不出现助手缺失异常；主线程忙 500ms 时 `timeout:100` 的等待在预算内以超时拒绝，安装与等待共用同一预算。
+- [x] Swup 证据回归继续通过：其他路由完成、目标访问完成时改址/隐藏/重复、整页重载替换文档、请求失败或新增 document 请求均按原语义处理；`observeErrors` 与字体采样的原有 12 项回归全部保留。
+- [x] 构建预览 `http://127.0.0.1:4323/nice-books/`：`pnpm qa:nice-books-browser` 8 项全部 PASS，报告为 `output/nice-books-browser/2026-12-25T13-15-26.922Z/report.json`；直达与刷新首页、书库、详情和 404 通过新 `waitForPage`，相关详情、后退、404 返回与错误判定继续通过。
+- [x] `pnpm smoke:nice-books` 为 88/88、退出码 0；全程无浏览器错误，外部 CDN 失败 0 项，既有 Swup 切页、后退、首次进入书库及书库重试边界旅程继续通过。
+- [x] `pnpm check` 为 0 errors、0 warnings、219 hints。`pnpm build` 退出码 0，包含业务单测 52/52，生成 73 页。`pnpm verify:pages-artifact` 通过：72 个业务页面、70 个书籍路由、72 个 sitemap URL、1476 个同源 URL 引用、107 个 CSS 引用。

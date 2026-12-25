@@ -27,7 +27,7 @@ before(async () => {
 			"content-type": "text/html; charset=utf-8",
 		});
 		response.end(
-			`<!doctype html><link rel="icon" href="data:,"><style>#empty{width:100px;height:20px}</style><h1>书库</h1><p id="sample">Rendered text 字体</p><p id="empty"> </p><p id="hidden" hidden>Hidden</p><p class="duplicate">One</p><p class="duplicate">Two</p>`,
+			`<!doctype html><link rel="icon" href="data:,"><style>#empty{width:100px;height:20px}#zero{width:0;height:20px}#zero-height{width:100px;height:0}#invisible{visibility:hidden}</style><h1>书库</h1><p id="sample">Rendered text 字体</p><p id="empty"> </p><p id="hidden" hidden>Hidden</p><p id="invisible">Invisible</p><p id="zero">Zero</p><p id="zero-height">Zero height</p><p class="duplicate">One</p><p class="duplicate">Two</p><p class="mixed-duplicate">Visible</p><p class="mixed-duplicate" hidden>Hidden duplicate</p>`,
 		);
 	});
 	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -38,6 +38,34 @@ after(async () => {
 	await browser?.close();
 	await new Promise((resolve) => server.close(resolve));
 });
+
+const delayedTitleMutations = [
+	{ name: "address changes", change: "url" },
+	{ name: "title becomes hidden", change: "visibility" },
+	{ name: "title is duplicated", change: "duplicate" },
+];
+
+const invalidTextlessTargets = [
+	{ name: "hidden attribute", selector: "#hidden" },
+	{ name: "computed visibility hidden", selector: "#invisible" },
+	{ name: "duplicate matches", selector: ".duplicate" },
+	{ name: "hidden duplicate match", selector: ".mixed-duplicate" },
+	{ name: "zero width", selector: "#zero" },
+	{ name: "zero height", selector: "#zero-height" },
+];
+
+async function prepareSwupFixture(page) {
+	await page.goto(origin);
+	await page.evaluate(() => {
+		window.swup = {
+			hooks: {
+				on: (_name, callback) => {
+					window.finishFixtureVisit = callback;
+				},
+			},
+		};
+	});
+}
 
 test("URL and shared selector do not pass until the expected title arrives", async () => {
 	const page = await browser.newPage();
@@ -68,6 +96,268 @@ test("URL and shared selector do not pass until the expected title arrives", asy
 		await page.close();
 	}
 });
+
+for (const { name, change } of delayedTitleMutations) {
+	test(`waitForPage rejects the target when its ${name} as expected text arrives`, async () => {
+		const page = await browser.newPage();
+		try {
+			await page.goto(origin);
+			await page.evaluate((mutation) => {
+				history.pushState({}, "", "/detail/");
+				setTimeout(() => {
+					const heading = document.querySelector("h1");
+					heading.textContent = "百年孤独";
+					if (mutation === "url")
+						history.replaceState({}, "", "/elsewhere/");
+					if (mutation === "visibility") heading.hidden = true;
+					if (mutation === "duplicate")
+						heading.after(heading.cloneNode(true));
+				}, 150);
+			}, change);
+			await assert.rejects(
+				waitForPage(page, {
+					url: `${origin}/detail/`,
+					selector: "h1",
+					text: "百年孤独",
+					timeout: 500,
+				}),
+				/Timeout/,
+			);
+		} finally {
+			await page.close();
+		}
+	});
+}
+
+test("waitForPage accepts one visible sized node without expected text", async () => {
+	const page = await browser.newPage();
+	try {
+		await page.goto(origin);
+		await page.evaluate(() => {
+			history.pushState({}, "", "/ready/?edition=1#notes");
+		});
+		await waitForPage(page, {
+			url: "/ready/?edition=1#notes",
+			selector: "#empty",
+			timeout: 500,
+		});
+		for (const wrong of ["/ready/?edition=2#notes", "/ready/?edition=1"])
+			await assert.rejects(
+				waitForPage(page, { url: wrong, selector: "#empty", timeout: 150 }),
+				/Timeout/,
+			);
+	} finally {
+		await page.close();
+	}
+});
+
+test("readiness probes accept only URL strings", async () => {
+	const page = await browser.newPage();
+	try {
+		await page.goto(origin);
+		for (const invalid of [/detail/, () => "/detail/"]) {
+			await assert.rejects(
+				waitForPage(page, { url: invalid, selector: "h1", timeout: 100 }),
+				/Page URL must be a string/,
+			);
+			await assert.rejects(
+				proveSwupNavigation(page, {
+					action: () => {},
+					url: invalid,
+					selector: "h1",
+					timeout: 100,
+				}),
+				/Page URL must be a string/,
+			);
+		}
+	} finally {
+		await page.close();
+	}
+});
+
+test("waitForPage trims actual text but rejects a substring match", async () => {
+	const page = await browser.newPage();
+	try {
+		await page.goto(origin);
+		await page.evaluate(() => {
+			document.querySelector("h1").textContent = "  百年孤独 · 精选  ";
+		});
+		await waitForPage(page, {
+			url: `${origin}/`,
+			selector: "h1",
+			text: "百年孤独 · 精选",
+			timeout: 500,
+		});
+		await assert.rejects(
+			waitForPage(page, {
+				url: `${origin}/`,
+				selector: "h1",
+				text: "百年孤独",
+				timeout: 150,
+			}),
+			/Timeout/,
+		);
+	} finally {
+		await page.close();
+	}
+});
+
+test("waitForPage keeps waiting across a full navigation to a ready target", async () => {
+	const page = await browser.newPage();
+	const target = `${origin}/ready/?fresh=1#notes`;
+	try {
+		await page.goto(origin);
+		await page.evaluate(() => {
+			setTimeout(() => location.assign("/ready/?fresh=1#notes"), 100);
+		});
+		await waitForPage(page, {
+			url: target,
+			selector: "#sample",
+			text: "Rendered text 字体",
+			timeout: 2000,
+		});
+		assert.equal(page.url(), target);
+	} finally {
+		await page.close();
+	}
+});
+
+test("waitForPage timeout covers probe installation and waiting", async () => {
+	const page = await browser.newPage();
+	try {
+		await page.goto(origin);
+		const busy = page.evaluate(() => {
+			const end = performance.now() + 500;
+			while (performance.now() < end) {}
+		});
+		const started = Date.now();
+		try {
+			await assert.rejects(
+				waitForPage(page, {
+					url: `${origin}/`,
+					selector: "#sample",
+					timeout: 100,
+				}),
+				/Timeout/,
+			);
+			const elapsed = Date.now() - started;
+			assert.ok(elapsed < 300, `waitForPage exceeded its budget: ${elapsed}ms`);
+		} finally {
+			await busy;
+		}
+	} finally {
+		await page.close();
+	}
+});
+
+for (const { name, selector } of invalidTextlessTargets) {
+	test(`waitForPage without expected text requires a unique visible sized node: ${name}`, async () => {
+		const page = await browser.newPage();
+		try {
+			await page.goto(origin);
+			await assert.rejects(
+				waitForPage(page, {
+					url: `${origin}/`,
+					selector,
+					timeout: 300,
+				}),
+				/Timeout/,
+			);
+		} finally {
+			await page.close();
+		}
+	});
+}
+
+test("Swup proof accepts one visible sized node without expected text", async () => {
+	const page = await browser.newPage();
+	try {
+		await prepareSwupFixture(page);
+		const proof = await proveSwupNavigation(page, {
+			action: () =>
+				page.evaluate(() => {
+					history.pushState({}, "", "/ready/?view=1#notes");
+					window.finishFixtureVisit({
+						to: { url: "/ready/?view=1", hash: "#notes" },
+					});
+				}),
+			url: "/ready/?view=1#notes",
+			selector: "#empty",
+			timeout: 1000,
+		});
+		assert.equal(proof.after.url, `${origin}/ready/?view=1#notes`);
+		assert.equal(proof.documentRequests.length, 0);
+	} finally {
+		await page.close();
+	}
+});
+
+test("Swup proof waits for exact trimmed text to arrive", async () => {
+	const page = await browser.newPage();
+	try {
+		await prepareSwupFixture(page);
+		const target = `${origin}/target/?edition=1#notes`;
+		const proof = await proveSwupNavigation(page, {
+			action: () =>
+				page.evaluate(() => {
+					history.pushState({}, "", "/target/?edition=1#notes");
+					setTimeout(() => {
+						document.querySelector("h1").textContent =
+							"  百年孤独 · 精选  ";
+						window.finishFixtureVisit({
+							to: { url: "/target/?edition=1", hash: "#notes" },
+						});
+					}, 150);
+				}),
+			url: target,
+			selector: "h1",
+			text: "百年孤独 · 精选",
+			timeout: 1000,
+		});
+		assert.equal(proof.after.url, target);
+		await assert.rejects(
+			proveSwupNavigation(page, {
+				action: () =>
+					page.evaluate(() => {
+						window.finishFixtureVisit({
+							to: { url: "/target/?edition=1", hash: "#notes" },
+						});
+					}),
+				url: target,
+				selector: "h1",
+				text: "百年孤独",
+				timeout: 250,
+			}),
+			/Timeout/,
+		);
+	} finally {
+		await page.close();
+	}
+});
+
+for (const { name, selector } of invalidTextlessTargets) {
+	test(`Swup proof without expected text requires a unique visible sized node: ${name}`, async () => {
+		const page = await browser.newPage();
+		try {
+			await prepareSwupFixture(page);
+			await assert.rejects(
+				proveSwupNavigation(page, {
+					action: () =>
+						page.evaluate(() => {
+							history.pushState({}, "", "/ready/");
+							window.finishFixtureVisit({ to: { url: "/ready/" } });
+						}),
+					url: `${origin}/ready/`,
+					selector,
+					timeout: 400,
+				}),
+				/Timeout/,
+			);
+		} finally {
+			await page.close();
+		}
+	});
+}
 
 test("Swup proof waits for hooks, accepts a completed visit and rejects a full reload", async () => {
 	const page = await browser.newPage();
@@ -157,35 +447,16 @@ for (const { name, completedUrl, change } of [
 		name: "rejects another route's completion while the target is visible",
 		completedUrl: "/other/",
 	},
-	{
-		name: "rejects a changed URL when the target visit completes",
+	...delayedTitleMutations.map(({ name, change }) => ({
+		name: `rejects the target when its ${name} as the visit completes`,
 		completedUrl: "/target/",
-		change: "url",
-	},
-	{
-		name: "rejects a hidden title when the target visit completes",
-		completedUrl: "/target/",
-		change: "visibility",
-	},
-	{
-		name: "rejects duplicate target headings when the visit completes",
-		completedUrl: "/target/",
-		change: "duplicate",
-	},
+		change,
+	})),
 ]) {
 	test(`Swup proof ${name}`, async () => {
 		const page = await browser.newPage();
 		try {
-			await page.goto(origin);
-			await page.evaluate(() => {
-				window.swup = {
-					hooks: {
-						on: (_name, callback) => {
-							window.finishFixtureVisit = callback;
-						},
-					},
-				};
-			});
+			await prepareSwupFixture(page);
 			await assert.rejects(
 				proveSwupNavigation(page, {
 					action: () =>

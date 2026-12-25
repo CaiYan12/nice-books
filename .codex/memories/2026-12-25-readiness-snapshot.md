@@ -1,0 +1,5 @@
+# 2026-12-25 页面就绪快照统一
+
+- 工作区基于 `9c6c72ca310875419fd2c019dc1d7d9e341a46f2`。`scripts/lib/browser-proof.mjs` 以私有浏览器侧助手 `__niceBooksReadinessSnapshot` 维护唯一页面就绪判据；`waitForPage` 在单个受 `timeout` 约束的浏览器侧等待中按需安装助手并联合判定，整页导航后的新文档会自动重装；`proveSwupNavigation` 幂等安装后，在访问完成且文档身份未变时调用同一助手。
+- 就绪快照要求同一时刻：完整规范化目标 URL（含查询与片段）、选择器唯一命中、节点可见且有实际尺寸、可选文字经 `trim()` 精确匹配。`url` 只接受字符串，正则或函数在两种入口都拒绝；`timeout` 覆盖 `waitForPage` 的助手安装与整个联合等待；仍不返回证据，超时保留 `Timeout`。Swup 继续独立核对 `visit:end`、文档身份与整页请求。已确认用语见 [GLOSSARY.md](../../GLOSSARY.md)，接口与验收证据见 [浏览器验收工具](../../docs/browser-verification.md#2026-12-25-页面就绪快照统一)。
+- 验证：旧 `waitForPage` 在新增改址、隐藏、复制三反例上 12/15、退出码 1；最终 `pnpm test:browser-tools` 34/34，含双入口延迟正例、精确文字、隐藏重复、零宽/零高、URL 字符串校验、等待中整页导航及统一超时预算。构建预览 `qa:nice-books-browser` 8 项全部通过，报告为 `output/nice-books-browser/2026-12-25T13-15-26.922Z/report.json`；`smoke:nice-books` 88/88。`pnpm check` 0 errors/0 warnings/219 hints；`pnpm build` 退出码 0、业务单测 52/52、73 页；`pnpm verify:pages-artifact` 通过。

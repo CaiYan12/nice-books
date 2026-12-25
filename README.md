@@ -65,6 +65,7 @@ pnpm capture:nice-books-baseline
 - 书目数据的单一来源是 `src/nice-books/data/books.ts`。沿用现有两位数字 ID、字段结构和数据校验；更新书目后运行 `pnpm test:nice-books`。
 - `src/nice-books/lib/render.ts` 同时生成服务端页面和客户端重绘的标记；不要在 Astro 页面中再维护第二套书卡 HTML。
 - 发布基路径由 `src/config.ts` 的 `siteConfig.basePath` 提供。内部页面、数据请求和公共资源路径使用 `sitePath()`，并与 `astro.config.mjs` 的 `base` 保持一致。
+- 书目 `coverUrl` 是书封路径：只写站内本地路径如 `/covers/01.jpg`，不含部署基路径。合法性与地址解析的唯一实现是 `src/nice-books/lib/cover.ts` 的 `isCoverPath()` 与 `resolveCoverUrl()`；后者为呈现补上且只补一次 `/nice-books`，非法输入直接抛错。`books.ts` 的 `assertBooksValid()`、`render.ts` 与单测共用这一判断，不得在别处另写路径规则或自动去前缀。
 - `src/nice-books/scripts/main.ts` 负责三页共享初始化；页面进入时响应 `astro:page-load`，离页时由共享清理器响应 `astro:before-swap`，保持 Swup 切页、后退和请求/动画清理行为。
 - `src/nice-books/styles/books.css` 与 `tailwind.config.cjs` 独立维护 Nice Books 样式。设计 token 和页面约定见 [`docs/nice-books-design.md`](docs/nice-books-design.md)。
 - 头像图标由 `public/images/avatar.webp` 提供；思源黑体与 JetBrains Mono 由项目依赖提供。书宋和摘抄手写字体沿用页面中的现有字体服务地址。

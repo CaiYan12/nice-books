@@ -1,10 +1,48 @@
-/** Nice Books 确定性程序书封：四个独立构图族，不修改 Book 领域模型。 */
+/**
+ * 书封模块：书封路径判断与地址解析的唯一实现，以及四个独立构图的确定性程序书封。
+ * 路径规则见 GLOSSARY.md「书封路径」：coverUrl 只保存不含部署基路径的站内本地路径。
+ */
 import type { Book } from "../types";
+import { siteConfig, sitePath } from "../../config";
 import { coverFamilyForId, type CoverFamily } from "./display";
 import { escapeMarkup as escapeXml } from "./escape-markup";
 
 export { COVER_FAMILY_BY_ID, coverFamilyForId } from "./display";
 export type { CoverFamily } from "./display";
+
+/**
+ * 书封路径判断：唯一实现，书目校验、渲染与测试共用。
+ * 合法值仅为 null，或非空字符串且以单个 / 开头、不以 // 开头、
+ * 不带当前部署基路径（`siteConfig.basePath`）。只判断字符串约定，不访问文件系统。
+ */
+export function isCoverPath(value: unknown): boolean {
+	if (value === null) return true;
+	return coverPathProblem(value) === null;
+}
+
+function coverPathProblem(value: unknown): string | null {
+	if (typeof value !== "string") return "必须为字符串";
+	if (value === "/" || value === "") return "不得为空路径";
+	if (!value.startsWith("/")) return "必须以单个 / 开头";
+	if (value.startsWith("//")) return "不得以 // 开头的协议相对地址";
+	const base = siteConfig.basePath;
+	if (value === base || value.startsWith(`${base}/`)) {
+		return `不得包含部署基路径 ${base}（coverUrl 只保存站内本地路径）`;
+	}
+	return null;
+}
+
+/**
+ * 书封地址解析：规范路径 → 只添加一次部署基路径的公开地址。
+ * 非法输入明确抛错，不自动去前缀、不静默返回原值。
+ */
+export function resolveCoverUrl(path: unknown): string {
+	const problem = coverPathProblem(path);
+	if (problem !== null) {
+		throw new Error(`coverUrl 非法（${problem}）：${String(path)}`);
+	}
+	return sitePath(path as string);
+}
 
 type Palette = { bg: string; fg: string; accent: string; line: string };
 const PALETTES: Record<CoverFamily, readonly Palette[]> = {

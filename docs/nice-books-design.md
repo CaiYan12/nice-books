@@ -34,7 +34,7 @@
 
 ## 技术约束
 
-共享 render 字符串构造器同时服务 SSR 与客户端；独立壳与 Book/data.json/访问级随机/Pagefind 忽略语义保持。GSAP仅用于 books 主书时间线，其余反馈CSS/原生动画。页面替换前统一取消活动动画、请求与延时，初始化仍经共享入口和 `astro:page-load`。浏览器减少动态效果时取消位移、倾斜和级联延时；hover仅在精确指针生效。无 WebGL、滚动劫持或常驻漂浮。
+书封路径只有一份契约（`GLOSSARY.md`「书封路径」）：`coverUrl` 保存 `/covers/01.jpg` 这类不含部署基路径的站内本地路径，`lib/cover.ts` 的 `resolveCoverUrl()` 在呈现时添加一次基路径得到 `/nice-books/covers/01.jpg`，非法值由数据校验与解析器明确拒绝，不自动纠正；`coverUrl` 为 `null` 时仍直接输出程序化 SVG，书封外壳与几何不变。共享 render 字符串构造器同时服务 SSR 与客户端；独立壳与 Book/data.json/访问级随机/Pagefind 忽略语义保持。GSAP仅用于 books 主书时间线，其余反馈CSS/原生动画。页面替换前统一取消活动动画、请求与延时，初始化仍经共享入口和 `astro:page-load`。浏览器减少动态效果时取消位移、倾斜和级联延时；hover仅在精确指针生效。无 WebGL、滚动劫持或常驻漂浮。
 
 ## 原博客迁移前验收记录（历史数据，不代表本仓库本轮验收）
 

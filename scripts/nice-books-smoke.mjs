@@ -66,6 +66,139 @@ async function openFirstArchiveBook(page) {
 	return destination;
 }
 
+function collectLocalPageErrors(page) {
+	const errors = [];
+	page.on("pageerror", (error) => errors.push(error.message));
+	return errors;
+}
+
+async function openArchiveAttemptPage(context, url, renderFaults = 0) {
+	const page = await context.newPage();
+	const pageErrors = collectLocalPageErrors(page);
+	if (renderFaults > 0) {
+		await page.addInitScript((failures) => {
+			const original = Object.getOwnPropertyDescriptor(
+				Element.prototype,
+				"innerHTML",
+			);
+			const fault = { remaining: failures, thrown: 0 };
+			window.__nbArchiveRenderFault = fault;
+			Object.defineProperty(Element.prototype, "innerHTML", {
+				configurable: true,
+				enumerable: original.enumerable,
+				get: original.get,
+				set(value) {
+					original.set.call(this, value);
+					if (
+						this instanceof HTMLElement &&
+						this.id === "nb-archive-grid" &&
+						String(value).length > 0 &&
+						fault.remaining > 0
+					) {
+						fault.remaining -= 1;
+						fault.thrown += 1;
+						throw new Error(
+							"injected archive first-render failure",
+						);
+					}
+				},
+			});
+		}, renderFaults);
+	}
+	await page.goto(url, { waitUntil: "domcontentloaded" });
+	return { page, pageErrors };
+}
+
+// Swup 自身可能在页面稳定时 replaceState；只在显式开启的动作窗口内计数。
+async function observeArchiveHistory(page) {
+	await page.evaluate(() => {
+		if (window.__nbArchiveReplaceWrites) return;
+		const original = history.replaceState.bind(history);
+		window.__nbArchiveReplaceWrites = [];
+		window.__nbArchiveTrackWrites = false;
+		history.replaceState = (state, unused, url) => {
+			const target = new URL(String(url), location.href);
+			if (window.__nbArchiveTrackWrites)
+				window.__nbArchiveReplaceWrites.push(target.href);
+			return original(state, unused, url);
+		};
+	});
+}
+
+async function beginArchiveHistoryTracking(page) {
+	await page.evaluate(() => {
+		window.__nbArchiveReplaceWrites = [];
+		window.__nbArchiveTrackWrites = true;
+	});
+}
+
+async function readArchiveState(page) {
+	return page.evaluate(() => {
+		const params = new URL(location.href).searchParams;
+		return {
+			writes: window.__nbArchiveReplaceWrites?.length ?? 0,
+			writeHrefs: [...(window.__nbArchiveReplaceWrites ?? [])],
+			href: location.href,
+			q: params.get("q"),
+			tag: params.get("tag"),
+			inputValue:
+				document.querySelector("#nb-search-input")?.value ?? null,
+			result:
+				document.querySelector("#nb-result-line")?.textContent?.trim() ??
+				"",
+			visibleCards: document.querySelectorAll("#nb-archive-grid > li")
+				.length,
+			selectedTags: Array.from(
+				document.querySelectorAll(
+					'#nb-tag-filter button[aria-pressed="true"]',
+				),
+			).map((button) => button.getAttribute("data-tag")),
+			errorVisible: Boolean(
+				document.querySelector(
+					"[data-nb-archive-error]:not([hidden])",
+				),
+			),
+			controlsVisible: Boolean(
+				document.querySelector("#nb-archive-controls")?.checkVisibility(),
+			),
+			guard:
+				document.querySelector("#nb-books-main")?.dataset.nbInit ?? null,
+		};
+	});
+}
+
+async function readArchiveFailureState(page) {
+	return page.evaluate(() => ({
+		thrown: window.__nbArchiveRenderFault.thrown,
+		cards: document.querySelectorAll("#nb-archive-grid > li").length,
+		result:
+			document.querySelector("#nb-result-line")?.textContent?.trim() ?? "",
+		errorVisible: Boolean(
+			document.querySelector("[data-nb-archive-error]:not([hidden])"),
+		),
+		controlsVisible: Boolean(
+			document.querySelector("#nb-archive-controls")?.checkVisibility(),
+		),
+	}));
+}
+
+async function searchArchiveFromButton(page, query) {
+	await beginArchiveHistoryTracking(page);
+	await page.evaluate((value) => {
+		const input = document.querySelector("#nb-search-input");
+		if (!(input instanceof HTMLInputElement))
+			throw new Error("缺少书库搜索输入框");
+		input.value = value;
+	}, query);
+	await page.click("#nb-search-btn");
+	await page.waitForFunction(
+		() => (window.__nbArchiveReplaceWrites?.length ?? 0) > 0,
+		null,
+		{ timeout: 3000 },
+	);
+	return readArchiveState(page);
+}
+
 let page;
 let browserErrors;
 const browser = await harness.browser.launch(harness.launch);
@@ -379,6 +512,7 @@ try {
 	await rmPage.close();
 
 	// --- 书库 /nice-books/archive/ ---
+	const homeUrl = new URL("/nice-books/", baseUrl).href;
 	const archiveUrl = new URL("/nice-books/archive/", baseUrl).href;
 	const archiveDestination = {
 		url: archiveUrl,
@@ -494,6 +628,426 @@ try {
 		(await retryPage.locator("#nb-archive-grid li").count()) === 12,
 	);
 	await retryPage.close();
+
+	// 首次绘制在监听绑定后抛错：失败态清除半成品，重试后只保留一套监听。
+	const { page: renderRetryPage, pageErrors: renderRetryErrors } =
+		await openArchiveAttemptPage(context, archiveUrl, 1);
+	try {
+		await renderRetryPage.waitForSelector(
+			"[data-nb-archive-error]:not([hidden])",
+			{ timeout: 5000 },
+		);
+		const failedRender = await readArchiveFailureState(renderRetryPage);
+		check(
+			"首次绘制失败清除半成品结果",
+			failedRender.thrown === 1 &&
+				failedRender.cards === 0 &&
+				failedRender.result === "" &&
+				!failedRender.controlsVisible,
+			JSON.stringify(failedRender),
+		);
+		await renderRetryPage.click("[data-nb-archive-retry]");
+		await renderRetryPage.waitForSelector("#nb-archive-grid li", {
+			timeout: 5000,
+		});
+		const recoveredRender = await readArchiveState(renderRetryPage);
+		check(
+			"首次绘制失败后重试恢复 12 本并还原控件",
+			recoveredRender.visibleCards === 12 &&
+				recoveredRender.controlsVisible &&
+				!recoveredRender.errorVisible,
+			JSON.stringify(recoveredRender),
+		);
+		await observeArchiveHistory(renderRetryPage);
+		const retrySearch = await searchArchiveFromButton(renderRetryPage, "鲁迅");
+		check(
+			"首次绘制失败重试后一次搜索只写一次地址",
+			retrySearch.writes === 1 &&
+				retrySearch.q === "鲁迅" &&
+				retrySearch.visibleCards === 1 &&
+				retrySearch.result.includes("符合条件 1 本"),
+			JSON.stringify(retrySearch),
+		);
+		check(
+			"首次绘制失败重试后搜索无页面异常",
+			renderRetryErrors.length === 0,
+			renderRetryErrors.join(" | "),
+		);
+	} finally {
+		await renderRetryPage.close();
+	}
+
+	// 连续两次绘制失败：每次失败都释放本次尝试，最终成功仍只有一套监听。
+	const { page: repeatRetryPage, pageErrors: repeatRetryErrors } =
+		await openArchiveAttemptPage(context, archiveUrl, 2);
+	try {
+		await observeArchiveHistory(repeatRetryPage);
+		await repeatRetryPage.waitForSelector(
+			"[data-nb-archive-error]:not([hidden])",
+			{ timeout: 5000 },
+		);
+		const firstFailure = await readArchiveFailureState(repeatRetryPage);
+		await repeatRetryPage.click("[data-nb-archive-retry]");
+		await repeatRetryPage.waitForFunction(
+			() =>
+				window.__nbArchiveRenderFault.thrown === 2 &&
+				document.querySelector("[data-nb-archive-error]")?.hidden ===
+					false,
+			null,
+			{ timeout: 5000 },
+		);
+		const secondFailure = await readArchiveFailureState(repeatRetryPage);
+		check(
+			"连续两次绘制失败都清除半成品并保留重试",
+			firstFailure.thrown === 1 &&
+				firstFailure.cards === 0 &&
+				firstFailure.result === "" &&
+				firstFailure.errorVisible &&
+				!firstFailure.controlsVisible &&
+				secondFailure.thrown === 2 &&
+				secondFailure.cards === 0 &&
+				secondFailure.result === "" &&
+				secondFailure.errorVisible &&
+				!secondFailure.controlsVisible,
+			JSON.stringify({ firstFailure, secondFailure }),
+		);
+		await repeatRetryPage.click("[data-nb-archive-retry]");
+		await repeatRetryPage.waitForSelector("#nb-archive-grid li", {
+			timeout: 5000,
+		});
+		const repeatRecovered = await readArchiveState(repeatRetryPage);
+		check(
+			"连续两次失败后重试恢复 12 本并解除错误态",
+			repeatRecovered.visibleCards === 12 &&
+				repeatRecovered.controlsVisible &&
+				!repeatRecovered.errorVisible,
+			JSON.stringify(repeatRecovered),
+		);
+		await beginArchiveHistoryTracking(repeatRetryPage);
+		await repeatRetryPage.fill("#nb-search-input", "鲁迅");
+		await repeatRetryPage.waitForFunction(
+			() => window.__nbArchiveReplaceWrites.length > 0,
+			null,
+			{ timeout: 3000 },
+		);
+		await repeatRetryPage.waitForTimeout(240);
+		const debouncedSearch = await readArchiveState(repeatRetryPage);
+		check(
+			"连续失败重试后输入防抖只写一次地址",
+			debouncedSearch.writes === 1 &&
+				debouncedSearch.q === "鲁迅" &&
+				debouncedSearch.visibleCards === 1 &&
+				debouncedSearch.result.includes("符合条件 1 本"),
+			JSON.stringify(debouncedSearch),
+		);
+		await beginArchiveHistoryTracking(repeatRetryPage);
+		await repeatRetryPage.evaluate(() => {
+			const input = document.querySelector("#nb-search-input");
+			input.value = "魔幻";
+		});
+		await repeatRetryPage.focus("#nb-search-input");
+		await repeatRetryPage.keyboard.press("Enter");
+		await repeatRetryPage.waitForFunction(
+			() => window.__nbArchiveReplaceWrites.length > 0,
+			null,
+			{ timeout: 3000 },
+		);
+		const enterSearch = await readArchiveState(repeatRetryPage);
+		check(
+			"连续失败重试后回车搜索只写一次地址",
+			enterSearch.writes === 1 &&
+				enterSearch.q === "魔幻" &&
+				enterSearch.visibleCards >= 1 &&
+				enterSearch.result.includes("符合条件"),
+			JSON.stringify(enterSearch),
+		);
+		check(
+			"连续失败重试后搜索无页面异常",
+			repeatRetryErrors.length === 0,
+			repeatRetryErrors.join(" | "),
+		);
+	} finally {
+		await repeatRetryPage.close();
+	}
+
+	// 失败态的输入残留不继承：重试只按当前地址恢复搜索词与标签。
+	const queryRetryUrl = new URL(archiveUrl);
+	queryRetryUrl.searchParams.set("tag", "文学");
+	queryRetryUrl.searchParams.set("q", "马尔克斯");
+	const { page: queryRetryPage, pageErrors: queryRetryErrors } =
+		await openArchiveAttemptPage(context, queryRetryUrl.href, 1);
+	try {
+		await queryRetryPage.waitForSelector(
+			"[data-nb-archive-error]:not([hidden])",
+			{ timeout: 5000 },
+		);
+		await observeArchiveHistory(queryRetryPage);
+		await queryRetryPage.waitForTimeout(250);
+		await beginArchiveHistoryTracking(queryRetryPage);
+		await queryRetryPage.evaluate(() => {
+			const input = document.querySelector("#nb-search-input");
+			input.value = "鲁迅";
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		await queryRetryPage.waitForTimeout(300);
+		const afterFailedTyping = await readArchiveState(queryRetryPage);
+		check(
+			"失败态输入不触发旧监听或改写地址",
+			afterFailedTyping.writes === 0 &&
+				afterFailedTyping.q === "马尔克斯" &&
+				afterFailedTyping.tag === "文学" &&
+				afterFailedTyping.visibleCards === 0 &&
+				afterFailedTyping.errorVisible &&
+				!afterFailedTyping.controlsVisible,
+			JSON.stringify(afterFailedTyping),
+		);
+		await queryRetryPage.click("[data-nb-archive-retry]");
+		await queryRetryPage.waitForSelector("#nb-archive-grid li", {
+			timeout: 5000,
+		});
+		const restoredQuery = await readArchiveState(queryRetryPage);
+		check(
+			"重试按当前地址恢复搜索词与标签",
+			restoredQuery.writes === 0 &&
+				restoredQuery.q === "马尔克斯" &&
+				restoredQuery.tag === "文学" &&
+				restoredQuery.inputValue === "马尔克斯" &&
+				restoredQuery.visibleCards === 2 &&
+				restoredQuery.result.includes("符合条件 2 本") &&
+				restoredQuery.selectedTags.includes("文学") &&
+				restoredQuery.controlsVisible &&
+				!restoredQuery.errorVisible,
+			JSON.stringify(restoredQuery),
+		);
+		check(
+			"带筛选地址重试无页面异常",
+			queryRetryErrors.length === 0,
+			queryRetryErrors.join(" | "),
+		);
+	} finally {
+		await queryRetryPage.close();
+	}
+
+	// 失败后不重试直接离页：旧 DOM 上残留的引用也不能再改写当前地址。
+	const { page: leaveRetryPage, pageErrors: leaveRetryErrors } =
+		await openArchiveAttemptPage(context, archiveUrl, 1);
+	try {
+		await leaveRetryPage.waitForSelector(
+			"[data-nb-archive-error]:not([hidden])",
+			{ timeout: 5000 },
+		);
+		await observeArchiveHistory(leaveRetryPage);
+		await leaveRetryPage.evaluate(() => {
+			window.__nbDetachedArchive = {
+				input: document.querySelector("#nb-search-input"),
+				button: document.querySelector("#nb-search-btn"),
+			};
+		});
+		await runSwupStep("书库绘制失败后经 Swup 离开", () =>
+			proveSwupNavigation(leaveRetryPage, {
+				action: () =>
+					leaveRetryPage.click('header a[data-nb-nav="home"]'),
+				url: homeUrl,
+				selector: "#nb-hero .hero-title a",
+				timeout: 10000,
+			}),
+		);
+		const afterLeave = await leaveRetryPage.evaluate(async () => {
+			window.__nbArchiveReplaceWrites = [];
+			window.__nbArchiveTrackWrites = true;
+			const { input, button } = window.__nbDetachedArchive;
+			input.value = "鲁迅";
+			button.click();
+			await new Promise((resolve) => setTimeout(resolve, 220));
+			return {
+				detached: !input.isConnected,
+				writes: window.__nbArchiveReplaceWrites.length,
+				href: location.href,
+			};
+		});
+		check(
+			"失败后直接离页，旧书库引用不再写地址",
+			afterLeave.detached &&
+				afterLeave.writes === 0 &&
+				afterLeave.href === homeUrl &&
+				leaveRetryErrors.length === 0,
+			JSON.stringify({ ...afterLeave, errors: leaveRetryErrors }),
+		);
+		await runSwupStep("书库失败离页后经 Swup 重新进入", () =>
+			proveSwupNavigation(leaveRetryPage, {
+				action: () =>
+					leaveRetryPage.click('header a[data-nb-nav="archive"]'),
+				...archiveDestination,
+			}),
+		);
+		await leaveRetryPage.waitForSelector("#nb-archive-grid li", {
+			timeout: 10000,
+		});
+		await beginArchiveHistoryTracking(leaveRetryPage);
+		const reentered = await readArchiveState(leaveRetryPage);
+		check(
+			"失败离页后重新进入书库正常初始化",
+			reentered.visibleCards === 12 &&
+				reentered.controlsVisible &&
+				!reentered.errorVisible &&
+				reentered.writes === 0 &&
+				Boolean(reentered.guard),
+			JSON.stringify(reentered),
+		);
+		const reentrySearch = await searchArchiveFromButton(
+			leaveRetryPage,
+			"鲁迅",
+		);
+		check(
+			"失败离页重进后一次搜索只写一次地址",
+			reentrySearch.writes === 1 &&
+				reentrySearch.q === "鲁迅" &&
+				reentrySearch.visibleCards === 1 &&
+				reentrySearch.result.includes("符合条件 1 本") &&
+				leaveRetryErrors.length === 0,
+			JSON.stringify({ ...reentrySearch, errors: leaveRetryErrors }),
+		);
+	} finally {
+		await leaveRetryPage.close();
+	}
+
+	// 失败后重试请求尚未完成时离页：取消请求，不恢复错误态，也不残留监听。
+	const { page: pendingRetryPage, pageErrors: pendingRetryErrors } =
+		await openArchiveAttemptPage(context, archiveUrl, 1);
+	let releaseRetryRequest = () => {};
+	const retryRequestGate = new Promise((resolve) => {
+		releaseRetryRequest = resolve;
+	});
+	let pendingRetryRequests = 0;
+	const dataUrl = new URL("/nice-books/data.json", baseUrl).href;
+	try {
+		await pendingRetryPage.waitForSelector(
+			"[data-nb-archive-error]:not([hidden])",
+			{ timeout: 5000 },
+		);
+		await observeArchiveHistory(pendingRetryPage);
+		await pendingRetryPage.evaluate(() => {
+			window.__nbDetachedArchive = {
+				input: document.querySelector("#nb-search-input"),
+				button: document.querySelector("#nb-search-btn"),
+				error: document.querySelector("[data-nb-archive-error]"),
+			};
+		});
+		const failedRetryRequest = pendingRetryPage
+			.waitForEvent("requestfailed", {
+				predicate: (request) => request.url() === dataUrl,
+				timeout: 4000,
+			})
+			.catch((error) => ({ error }));
+		await pendingRetryPage.route("**/nice-books/data.json", async (route) => {
+			pendingRetryRequests += 1;
+			if (pendingRetryRequests === 1) {
+				await retryRequestGate;
+				try {
+					await route.continue();
+				} catch {
+					// 离页释放已中止请求，拦截上下文可能随之失效。
+				}
+				return;
+			}
+			await route.continue();
+		});
+		await pendingRetryPage.click("[data-nb-archive-retry]");
+		for (let i = 0; i < 40 && pendingRetryRequests === 0; i += 1)
+			await pendingRetryPage.waitForTimeout(25);
+		if (pendingRetryRequests !== 1)
+			throw new Error(`重试请求未进入拦截：${pendingRetryRequests}`);
+		const pending = await readArchiveState(pendingRetryPage);
+		check(
+			"重试请求进行中隐藏错误入口且不恢复旧内容",
+			pending.writes === 0 &&
+				pending.visibleCards === 0 &&
+				!pending.controlsVisible &&
+				!pending.errorVisible &&
+				Boolean(pending.guard),
+			JSON.stringify(pending),
+		);
+		await runSwupStep("书库重试请求未完成时经 Swup 离页", () =>
+			proveSwupNavigation(pendingRetryPage, {
+				action: () =>
+					pendingRetryPage.click('header a[data-nb-nav="home"]'),
+				url: homeUrl,
+				selector: "#nb-hero .hero-title a",
+				timeout: 10000,
+			}),
+		);
+		releaseRetryRequest();
+		const failedRequest = await failedRetryRequest;
+		const failureText = failedRequest?.failure?.()?.errorText ?? null;
+		const pendingAfterLeave = await pendingRetryPage.evaluate(async () => {
+			window.__nbArchiveReplaceWrites = [];
+			window.__nbArchiveTrackWrites = true;
+			const { input, button, error } = window.__nbDetachedArchive;
+			input.value = "鲁迅";
+			button.click();
+			await new Promise((resolve) => setTimeout(resolve, 220));
+			return {
+				detached: !input.isConnected,
+				errorStillHidden: error.hidden,
+				writes: window.__nbArchiveReplaceWrites.length,
+				href: location.href,
+			};
+		});
+		check(
+			"重试请求中离页取消请求且不写旧状态",
+			failureText?.includes("ERR_ABORTED") &&
+				pendingAfterLeave.detached &&
+				pendingAfterLeave.errorStillHidden &&
+				pendingAfterLeave.writes === 0 &&
+				pendingAfterLeave.href === homeUrl &&
+				pendingRetryErrors.length === 0,
+			JSON.stringify({
+				failureText,
+				...pendingAfterLeave,
+				errors: pendingRetryErrors,
+			}),
+		);
+		await runSwupStep("书库重试离页后经 Swup 重新进入", () =>
+			proveSwupNavigation(pendingRetryPage, {
+				action: () =>
+					pendingRetryPage.click('header a[data-nb-nav="archive"]'),
+				...archiveDestination,
+			}),
+		);
+		await pendingRetryPage.waitForSelector("#nb-archive-grid li", {
+			timeout: 10000,
+		});
+		await beginArchiveHistoryTracking(pendingRetryPage);
+		const pendingReentered = await readArchiveState(pendingRetryPage);
+		check(
+			"重试中离页后重新进入书库正常初始化",
+			pendingReentered.visibleCards === 12 &&
+				pendingReentered.controlsVisible &&
+				!pendingReentered.errorVisible &&
+				pendingReentered.writes === 0 &&
+				Boolean(pendingReentered.guard),
+			JSON.stringify(pendingReentered),
+		);
+		const pendingReentrySearch = await searchArchiveFromButton(
+			pendingRetryPage,
+			"鲁迅",
+		);
+		check(
+			"重试中离页重进后一次搜索只写一次地址",
+			pendingReentrySearch.writes === 1 &&
+				pendingReentrySearch.q === "鲁迅" &&
+				pendingReentrySearch.visibleCards === 1 &&
+				pendingReentrySearch.result.includes("符合条件 1 本") &&
+				pendingRetryErrors.length === 0,
+			JSON.stringify({
+				...pendingReentrySearch,
+				errors: pendingRetryErrors,
+			}),
+		);
+	} finally {
+		releaseRetryRequest();
+		await pendingRetryPage.close();
+	}
 
 	// 六字段搜索：description 词 + recommendationReason 词（比原型多出的两字段，决策 #3）
 	const searchAndCount = async (word) => {

@@ -24,7 +24,7 @@ pnpm qa:nice-books-browser
 
 筛选后进入详情再后退时，当前实际行为是返回无查询参数的书库，恢复默认 12 本。搜索输入和数据重绘的等待由 smoke 管理。
 
-smoke 的浏览器错误由 `observeErrors` 从旅程开始一直采集到结束：预期例外是 `/99/` 的 document 与 fetch 404，其余 console 错误、pageerror、HTTP ≥400 和请求失败均使最终判据失败；主机名为 `jsdelivr.net` 或其子域的请求失败由调用方声明为外部失败，单列计数、不计 FAIL。最终判据在 `finally` 统一登记，正常完成、断言失败或步骤中断都会核对；中断时保留 `stopped early` 汇总并列出已收集到的浏览器错误。
+smoke 的浏览器错误由 `observeErrors` 从旅程开始一直采集到结束：预期例外是 `/99/` 的 document 与 fetch 404，其余 console 错误、pageerror、HTTP ≥400 和请求失败均使最终判据失败；主机名为 `jsdelivr.net` 或其子域的请求失败由调用方声明为外部失败，单列计数、不计 FAIL。最终判据在 `finally` 统一登记，正常完成、断言失败或步骤中断都会核对；中断时保留 `stopped early` 汇总并列出已收集到的浏览器错误。书库重试回归另行创建的页面不在这个共享判定内：只在各自场景中收集 `pageerror` 与地址写入，并单独断言预期中止的请求。
 
 ## 可复用接口
 
@@ -83,3 +83,17 @@ Windows 11、Node.js 24.18.0、headless Chromium 151.0.7922.34 上，`test:brows
 - [x] `pnpm build` 退出码 0，包含业务单测 52/52，生成 73 个页面，保留既有 `INEFFECTIVE_DYNAMIC_IMPORT` 提示。`pnpm check` 为 0 errors、0 warnings、219 hints。`pnpm verify:pages-artifact` 通过：72 个业务页面、70 个书籍路由、72 个 sitemap URL、1476 个同源 URL 引用、107 个 CSS 引用。
 - [x] 构建预览 `http://127.0.0.1:4323/nice-books/`：`smoke:nice-books` 正常旅程 69/69，退出码 0，最终判据「全程无浏览器错误」通过，外部 CDN 失败 0 项；`qa:nice-books-browser` 8/8，报告为 `output/nice-books-browser/2026-12-25T11-58-07.211Z/report.json`，其中 4 条 HTTP 404（两次 document、两次 fetch）与 4 条 console 资源错误均标为预期，pageErrors 与 requestFailures 均为 0。
 - [x] 临时故障注入副本（仅本机验证，未写入仓库）：在首页注入 `console.error` 后 smoke 为 68/69、退出码 1；在 `/99/` 404 之后注入同类错误为 68/69、退出码 1；在旅程末尾注入错误并抛出异常，`finally` 仍登记「全程无浏览器错误」FAIL，输出 68/69 checks passed (stopped early)、退出码 1。两次正常走完的注入旅程都只由 `finally` 的终局判据失败一次。另用临时路由中止验证外部字体策略：`cdn.jsdelivr.net` 的失败计入外部 CDN 失败 1 项且 smoke 69/69、退出码 0；localhost 路径含 `jsdelivr` 字样的失败不计外部，最终判据失败、68/69、退出码 1。
+
+## 2026-12-25 书库初始化尝试与重试
+
+基线提交 `5eec35c1352ea3ff1f6ea539e3025ea6a9e9f4d1`，Node.js 26.13.1、pnpm 10.26.2、Playwright 1.62.1 的 headless Chromium，本地构建预览 `http://127.0.0.1:4323/nice-books/`。本轮把每次进入书库或点击重试视为独立的初始化尝试：失败与 Swup 离页调用同一个幂等释放步骤，释放该尝试的监听、请求、计时器、动画与守卫；失败态隐藏 `#nb-archive-controls` 的搜索与视图控件，清除半成品书卡、标签与结果行，只保留错误与重试入口。重试只从当前地址读取 `q`、`tag` 并覆盖输入框残留，不继承旧尝试状态。
+
+- [x] `pnpm smoke:nice-books` 为 88/88，退出码 0；全程无浏览器错误，外部 CDN 失败 0 项。测试内只在浏览器原型上注入书库网格首次或前两次非空 `innerHTML` 写入故障（写入后抛错），生产代码没有测试开关。地址写入计数只在显式动作窗口开启，避免把 Swup 稳定页面时的同址 `replaceState` 误算为用户搜索。
+- [x] 单次故障：失败后 `thrown=1`、书卡 0、结果行为空、搜索与视图控件不可见；重试恢复 12 本并还原控件；直接赋值输入框并单击搜索后仅 1 次 `history.replaceState`，地址为 `/nice-books/archive/?q=%E9%B2%81%E8%BF%85`，结果行含「符合条件 1 本」，1 张书卡，无页面异常。
+- [x] 连续两次故障：两次失败均清除半成品、隐藏控件并保留错误入口；第三次恢复 12 本且错误隐藏、控件还原。随后 `fill` 触发的输入防抖只写 1 次地址（`q=鲁迅`），直接赋值后按回车也只写 1 次地址（`q=魔幻`），结果正确且无页面异常。
+- [x] 带筛选地址 `?tag=文学&q=马尔克斯`：失败后在隐藏输入框写入「鲁迅」并派发 `input` 事件、等待 300ms，地址写入 0 次且参数保持原值、控件不可见；重试后输入框恢复「马尔克斯」，选中标签「文学」，结果行含「符合条件 2 本」，显示 2 张书卡、控件还原，无页面异常。
+- [x] 失败后直接经 Swup 离页：旧输入框与搜索按钮已脱离文档，对旧引用派发搜索后地址写入 0 次，地址仍为首页，无页面异常；重新经 Swup 进入书库后恢复 12 本、控件还原、无错误入口、守卫存在，随后一次搜索只写 1 次地址。
+- [x] 失败后点击重试、第二次数据请求尚未完成：请求进行中错误入口隐藏、书卡 0、控件保持隐藏、无地址写入；经 Swup 离页时该请求以 `net::ERR_ABORTED` 失败，旧错误保持隐藏，对旧引用派发搜索写入 0 次；重新进入恢复 12 本、控件还原，随后一次搜索只写 1 次地址，无页面异常。
+- [x] 原有 smoke 的首次 `data.json` 503 后重试恢复 12 本检查继续通过；`pnpm qa:nice-books-design` 为 67/67、退出码 0，包含「书库重试后恢复数据且解除错误状态」（`count=12`）、Swup 中断后计时/动画清理与页面运行期间无未预期错误。
+- [x] `pnpm test:browser-tools` 为 12/12；`pnpm test:nice-books` 为 52/52。`pnpm check` 为 0 errors、0 warnings、219 hints。`pnpm build` 退出码 0，生成 73 页。`pnpm verify:pages-artifact` 通过：72 个业务页面、70 个书籍路由、72 个 sitemap URL、1476 个同源 URL 引用、107 个 CSS 引用。
+- [x] `pnpm qa:nice-books-browser` 在构建预览 8 项全部 PASS，报告为 `output/nice-books-browser/2026-12-25T12-49-22.744Z/report.json`；真实 404、往返和浏览器错误判定继续通过。

@@ -23,3 +23,4 @@
 | 2026-11-13 | [T5 线上验收](2026-11-13-t5-online-acceptance.md)    | #158 同架详情无刷新、部署/artifact、字体/404/计时实测与限制          |
 | 2026-12-02 | [Swup 浏览器验收](2026-12-02-swup-browser-proof.md) | dev 和 smoke 共用探针，真实切页与整页导航对照 |
 | 2026-12-25 | [Smoke 错误判定统一](2026-12-25-smoke-error-judgment.md) | 浏览器错误判定深化，smoke 终局汇总与故障注入对照 |
+| 2026-12-25 | [书库初始化尝试与重试](2026-12-25-archive-retry-lifecycle.md) | 失败与离页共用释放、失败态收敛、URL 恢复与重试边界验收 |

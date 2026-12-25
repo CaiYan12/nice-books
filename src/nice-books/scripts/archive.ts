@@ -11,6 +11,7 @@ import { sitePath } from "../../config";
 
 const PAGE_SIZE = 12;
 const LOAD_STEP = 10;
+let archiveAttemptSeq = 0;
 
 interface ArchiveState {
 	q: string;
@@ -46,6 +47,31 @@ function showArchiveError(
 	}
 }
 
+function clearArchiveResults(
+	main: HTMLElement,
+	grid: HTMLElement,
+	list: HTMLElement,
+): void {
+	const tagFilter = qs<HTMLElement>("#nb-tag-filter", main);
+	const resultLine = qs<HTMLElement>("#nb-result-line", main);
+	const empty = qs<HTMLElement>("#nb-empty-state", main);
+	const moreButton = qs<HTMLButtonElement>("#nb-btn-more", main);
+	const collapseButton = qs<HTMLButtonElement>("#nb-btn-collapse", main);
+	const theEnd = qs<HTMLElement>("#nb-the-end", main);
+	const controls = qs<HTMLElement>("#nb-archive-controls", main);
+	if (controls) controls.hidden = true;
+	if (tagFilter) tagFilter.innerHTML = "";
+	if (resultLine) resultLine.textContent = "";
+	if (empty) empty.hidden = true;
+	grid.innerHTML = "";
+	list.innerHTML = "";
+	grid.hidden = false;
+	list.hidden = true;
+	if (moreButton) moreButton.hidden = true;
+	if (collapseButton) collapseButton.hidden = true;
+	if (theEnd) theEnd.hidden = true;
+}
+
 export function initArchive(): void {
 	const main = qs<HTMLElement>("#nb-books-main");
 	if (!main || main.dataset.nbInit) return;
@@ -58,7 +84,8 @@ export function initArchive(): void {
 	const grid = gridCandidate;
 	const list = listCandidate;
 	const resultsWrap = resultsCandidate;
-	main.dataset.nbInit = "1";
+	const attemptId = `archive-${++archiveAttemptSeq}`;
+	main.dataset.nbInit = attemptId;
 
 	const abort = new AbortController();
 	let disposed = false;
@@ -66,23 +93,34 @@ export function initArchive(): void {
 	let actionTimer: number | null = null;
 	let resultAnimation: Animation | null = null;
 	let restoreArchiveButtons: (() => void) | null = null;
-	const unregister = registerPageCleanup(() => {
+	let unregister: () => void = () => {};
+	const release = (): void => {
+		if (disposed) return;
 		disposed = true;
+		unregister();
+		unregister = () => {};
+		if (main.dataset.nbInit === attemptId) delete main.dataset.nbInit;
 		abort.abort();
-		if (debounceTimer !== null) window.clearTimeout(debounceTimer);
-		if (actionTimer !== null) window.clearTimeout(actionTimer);
+		if (debounceTimer !== null) {
+			window.clearTimeout(debounceTimer);
+			debounceTimer = null;
+		}
+		if (actionTimer !== null) {
+			window.clearTimeout(actionTimer);
+			actionTimer = null;
+		}
 		resultAnimation?.cancel();
 		resultAnimation = null;
 		restoreArchiveButtons?.();
 		restoreArchiveButtons = null;
-		delete main.dataset.nbInit;
-	});
+	};
+	unregister = registerPageCleanup(release);
 
 	const fail = (error: unknown): void => {
 		if (disposed || abort.signal.aborted) return;
 		console.warn("[nice-books] 书库数据加载失败：", error);
-		unregister();
-		delete main.dataset.nbInit;
+		release();
+		clearArchiveResults(main, grid, list);
 		showArchiveError(main, resultsWrap, () => initArchive());
 	};
 
@@ -96,6 +134,8 @@ export function initArchive(): void {
 		})
 		.then((all) => {
 			if (disposed || abort.signal.aborted) return;
+			const archiveControls = qs<HTMLElement>("#nb-archive-controls", main);
+			if (archiveControls) archiveControls.hidden = false;
 			const state: ArchiveState = {
 				q: "",
 				tag: null,
@@ -448,8 +488,8 @@ export function initArchive(): void {
 			if (urlTag) state.tag = urlTag;
 			if (urlQ) {
 				state.q = urlQ;
-				searchInput.value = urlQ;
 			}
+			searchInput.value = urlQ ?? "";
 			render();
 		})
 		.catch(fail);

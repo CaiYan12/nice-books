@@ -4,6 +4,7 @@ import { books } from "../data/books";
 import {
 	bookCardHTML,
 	coverHTML,
+	coverIdentityOf,
 	esc,
 	heroCardHTML,
 	listRowHTML,
@@ -14,6 +15,7 @@ import {
 	COVER_FAMILY_BY_ID,
 	coverFamilyForId,
 	generateCoverSvg,
+	readCoverIdentity,
 	resolveCoverUrl,
 } from "./cover";
 
@@ -34,37 +36,18 @@ test("所有书目均提供至少一条精选摘抄", () => {
 });
 
 test("四个封面族有可辨识且确定的 SVG 构图", () => {
-	const svgs = new Set(books.map((book) => generateCoverSvg(book)));
+	const svgs = new Set(
+		books.map((book) => generateCoverSvg(coverIdentityOf(book))),
+	);
 	assert.equal(svgs.size, books.length);
-	assert.ok(
-		generateCoverSvg(books.find((book) => book.id === "01")!).includes(
-			"M54 322",
-		),
-	);
-	assert.ok(
-		generateCoverSvg(books.find((book) => book.id === "06")!).includes(
-			"M46 276",
-		),
-	);
-	assert.ok(
-		generateCoverSvg(books.find((book) => book.id === "03")!).includes(
-			"ellipse",
-		),
-	);
-	assert.ok(
-		generateCoverSvg(books.find((book) => book.id === "06")!).includes(
-			"M46 276h208",
-		),
-	);
-	assert.ok(
-		generateCoverSvg(books.find((book) => book.id === "05")!).includes(
-			"M54 352",
-		),
-	);
-	assert.doesNotMatch(
-		generateCoverSvg(books.find((book) => book.id === "01")!),
-		/M83 96h134/,
-	);
+	const svgOf = (id: string) =>
+		generateCoverSvg(coverIdentityOf(books.find((book) => book.id === id)!));
+	assert.ok(svgOf("01").includes("M54 322"));
+	assert.ok(svgOf("06").includes("M46 276"));
+	assert.ok(svgOf("03").includes("ellipse"));
+	assert.ok(svgOf("06").includes("M46 276h208"));
+	assert.ok(svgOf("05").includes("M54 352"));
+	assert.doesNotMatch(svgOf("01"), /M83 96h134/);
 });
 
 test("书封支持 hero/card/list 三种展示规格与封面书签", () => {
@@ -101,10 +84,61 @@ test("图片书封只经解析器得到一次部署基路径的地址，不再�
 	assert.doesNotMatch(html, /nice-books\/nice-books/);
 });
 
+test("图片书封由书封模块写出共享标记与单一结构化载荷，渲染不再逐项写字段", () => {
+	const book = books.find((b) => b.id === "01")!;
+	const html = coverHTML({ ...book, coverUrl: "/covers/01.jpg" });
+	assert.match(html, / data-nb-cover(?=[ >])/);
+	assert.match(html, / data-nb-cover-book="/);
+	// 旧五属性读取已移除，渲染不再写它们。
+	assert.doesNotMatch(
+		html,
+		/data-nb-id|data-nb-title|data-nb-author|data-nb-publisher|data-nb-year/,
+	);
+	const payload = html.match(/data-nb-cover-book="([^"]*)"/)?.[1] ?? "";
+	assert.doesNotMatch(payload, /</);
+	assert.equal(
+		readCoverIdentity(
+			payload
+				.replace(/&#39;/g, "'")
+				.replace(/&quot;/g, '"')
+				.replace(/&gt;/g, ">")
+				.replace(/&lt;/g, "<")
+				.replace(/&amp;/g, "&"),
+		),
+		JSON.stringify({
+			id: book.id,
+			title: book.title,
+			author: book.author,
+			publisher: book.publisher,
+			year: book.firstEdition.year,
+		}),
+	);
+});
+
+test("图片书封载荷可让同书兜底重建与直接程序化生成逐字一致的 SVG", () => {
+	for (const id of ["01", "06", "03", "05"]) {
+		const book = books.find((b) => b.id === id)!;
+		const html = coverHTML({ ...book, coverUrl: `/covers/${id}.jpg` });
+		const payload = html.match(/data-nb-cover-book="([^"]*)"/)?.[1] ?? "";
+		const decoded = payload
+			.replace(/&#39;/g, "'")
+			.replace(/&quot;/g, '"')
+			.replace(/&gt;/g, ">")
+			.replace(/&lt;/g, "<")
+			.replace(/&amp;/g, "&");
+		const identity = JSON.parse(readCoverIdentity(decoded)!);
+		assert.equal(
+			generateCoverSvg(identity),
+			generateCoverSvg(coverIdentityOf(book)),
+			`${id} 的兜底 SVG 必须与原书程序化书封一致`,
+		);
+	}
+});
+
 test("coverUrl 为 null 仍输出原程序化 SVG，不带 deployment 前缀", () => {
 	const book = books.find((b) => b.id === "02")!;
 	const html = coverHTML(book);
-	assert.ok(html.includes(generateCoverSvg(book)));
+	assert.ok(html.includes(generateCoverSvg(coverIdentityOf(book))));
 	assert.doesNotMatch(html, /<img/);
 	assert.doesNotMatch(html, /\/nice-books\/covers/);
 });

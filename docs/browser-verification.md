@@ -114,6 +114,10 @@ Windows 11、Node.js 24.18.0、headless Chromium 151.0.7922.34 上，`test:brows
 
 ## 2026-12-26 书封生成器独立懒加载
 
+## 2026-12-26 首页初始加载不取书封生成器
+
+首页初始加载和刷新由真实浏览器网络记录验证，要求 `cover.*.js` 请求数为零；首次点击“换一换”后要求该模块只请求一次，推荐组在首次主书换书后不重复请求。Smoke 使用本地构建预览中的 `dist/_astro/cover.*.js` 文件名核对请求，严格浏览器报告写入 `coverRequests`，当前 10/10 项通过、两次首页直达/刷新均无生成器请求、首次换书请求 1 次。这些检查不替代同书图片失败、设计 QA、几何 QA 或 Pages 产物校验。服务端卡片载荷与浏览器的完整输出必须通过 `home-cards.test.ts` 与现有渲染单测；首页窄数据不得引入完整 `books.ts` 或 `cover.ts`。
+
 `INEFFECTIVE_DYNAMIC_IMPORT` 的既有提示来自含 SVG 生成器的 `lib/cover.ts` 被 `data/books.ts` 与 `lib/render.ts` 静态引入。书封路径规则现由 `lib/cover-path.ts` 单独持有；`render.ts` 的客户端书卡构造器通过 `CoverHTML` 接收书封构造函数，`scripts/shared.ts#loadCoverHTML()` 在首次客户端书卡重绘时导入 `lib/cover.ts`。服务端页面显式传入书封构造函数。
 
 构建验收须同时确认：`pnpm build` 不再输出该提示；`dist/_astro` 存在独立 `cover.*.js`；`main.*.js` 不含 `data-nb-cover-book`、SVG 构图函数或封面生成器。浏览器网络验收须确认首页首屏不请求该 chunk，首页换书/推荐组替换后才请求；书库重绘时才请求；图片资源失败后仍生成原书 SVG。网络观察不替代 PNG 兜底、设计 QA、严格浏览器验收及 artifact 校验。

@@ -6,6 +6,7 @@
  */
 
 import { siteConfig } from "../../config";
+import { readHomeCards as parseHomeCards } from "../lib/home-cards";
 
 export function qs<T extends Element = HTMLElement>(
 	sel: string,
@@ -68,7 +69,7 @@ export { esc } from "../lib/render";
 let coverHTMLRequest: Promise<import("../lib/cover").CoverHTML> | null =
 	null;
 
-/** 首次客户端书卡重绘时取书封构造器；失败兜底复用同一份动态模块。 */
+/** 首次首页换书或书库重绘时取书封构造器；失败兜底复用同一份动态模块。 */
 export function loadCoverHTML(): Promise<import("../lib/cover").CoverHTML> {
 	coverHTMLRequest ??= import("../lib/cover").then(
 		(module) => module.coverHTML,
@@ -78,6 +79,33 @@ export function loadCoverHTML(): Promise<import("../lib/cover").CoverHTML> {
 		},
 	);
 	return coverHTMLRequest;
+}
+
+/** 只读测试探针：不预取模块，只报告是否已被页面实际加载。 */
+export function coverModuleLoaded(): boolean {
+	return coverHTMLRequest !== null;
+}
+
+export interface HomeCard {
+	id: string;
+	hero: string;
+	card: string;
+}
+
+export type HomeCards = ReadonlyMap<string, HomeCard>;
+
+const HOME_CARD_ATTRIBUTE = "data-nb-home-cards";
+
+/**
+ * 读取首页服务端卡片。解析失败返回 null，由调用方保留服务端初始内容，
+ * 而不是用不完整模板破坏页面。
+ */
+export function readHomeCards(main: HTMLElement): HomeCards | null {
+	const node = qs<HTMLScriptElement>(`[${HOME_CARD_ATTRIBUTE}]`, main);
+	if (!node) return null;
+	const records = parseHomeCards(node.textContent ?? "");
+	if (!records) return null;
+	return new Map(records.map((card) => [card.id, card]));
 }
 
 /* 当前 Swup 页面注册的资源清理器。astro:before-swap 在 main 被替换前触发，

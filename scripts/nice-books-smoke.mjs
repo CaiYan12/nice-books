@@ -139,12 +139,48 @@ async function proveCoverLazyLoad(context, url) {
 		);
 		const loadedCover = resources.names.filter(isCoverResource);
 		check(
-			"首页完整书封模块只加载一次并作为书卡重绘与图片失败共用的按需模块",
+			"首页初始加载与初始随机重绘不请求完整书封生成器",
 			Boolean(coverFile) &&
 				response?.status() === 200 &&
-				loadedCover.length === 1 &&
-				new URL(loadedCover[0]).pathname.endsWith(`/${coverFile}`),
+				loadedCover.length === 0,
 			JSON.stringify({ coverFile, loadedCover }),
+		);
+		const beforeAction = resources.names.filter(isCoverResource);
+		await page.click("#nb-today-shuffle");
+		await page.waitForFunction(
+			() =>
+				(document.querySelector("#nb-hero")?.textContent ?? "").includes(
+					"本次已换 1 次",
+				),
+			null,
+			{ timeout: 15000 },
+		);
+		const afterHeroAction = resources.names.filter(isCoverResource);
+		const loadedBeforeGroup = afterHeroAction.length;
+		await page.click("#nb-featured-shuffle");
+		await page.waitForFunction(
+			() =>
+				document.querySelector("#nb-featured-shuffle")?.getAttribute(
+					"aria-busy",
+				) !== "true",
+			null,
+			{ timeout: 15000 },
+		);
+		const afterGroupAction = resources
+			.names.filter(isCoverResource)
+			.slice(loadedBeforeGroup);
+		check(
+			"首页换书或换组时才按需加载同一完整书封生成器",
+			beforeAction.length === 0 &&
+				afterHeroAction.length === 1 &&
+				afterGroupAction.length === 0 &&
+				new URL(afterHeroAction[0]).pathname.endsWith(`/${coverFile}`),
+			JSON.stringify({
+				coverFile,
+				beforeAction,
+				afterHeroAction,
+				afterGroupAction,
+			}),
 		);
 	} finally {
 		resources.stop();

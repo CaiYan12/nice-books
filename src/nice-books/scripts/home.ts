@@ -3,16 +3,23 @@
  * 主书使用按需加载的 GSAP 双阶段时间线；其余反馈由 CSS/WAAPI 负责。
  */
 
-import { books, featuredBooks } from "../data/books";
+import { homeBooks, featuredHomeBooks } from "../data/home-books";
 import { pickOne, sampleUnique } from "../lib/random";
-import { bookCardHTML, heroCardHTML } from "../lib/render";
+import { bookCardHTML } from "../lib/render";
 import {
 	bindShuffle,
+	coverModuleLoaded,
 	loadCoverHTML,
 	prefersReducedMotion,
+	readHomeCards,
 	registerPageCleanup,
 	qs,
 } from "./shared";
+import type { HomeCard } from "./shared";
+import {
+	setCardDelay,
+	stampRecommendationCount,
+} from "../lib/home-cards";
 
 const FEATURED_COUNT = 6;
 const HERO_ROTATION = -1.4;
@@ -52,6 +59,10 @@ export function initHome(): void {
 	if (!heroCandidate || !gridCandidate) return;
 	const heroWrap = heroCandidate;
 	const grid = gridCandidate;
+	const cards = readHomeCards(main);
+	if (!cards) return;
+	(window as Window & { __nbCoverLoaded?: () => boolean }).__nbCoverLoaded =
+		coverModuleLoaded;
 	main.dataset.nbInit = "1";
 
 	const abort = new AbortController();
@@ -71,14 +82,22 @@ export function initHome(): void {
 	let currentId: string | null = ssrBookId;
 	let swapCount = 0;
 	let group: string[] = ssrGroupIds;
+	let coverPrimed = false;
+	let firstShuffle = true;
 
-	async function renderHero(bookId: string): Promise<void> {
-		const book = books.find((b) => b.id === bookId);
-		if (!book || disposed) return;
-		const cover = await loadCoverHTML();
-		if (disposed || abort.signal.aborted) return;
-		heroWrap.innerHTML = heroCardHTML(book, cover, swapCount);
-		currentId = book.id;
+	function cardFor(bookId: string): HomeCard | null {
+		return cards!.get(bookId) ?? null;
+	}
+
+	function heroMarkup(card: HomeCard): string {
+		return stampRecommendationCount(card.hero, swapCount);
+	}
+
+	function renderHero(bookId: string): void {
+		const card = cardFor(bookId);
+		if (!card || disposed) return;
+		heroWrap.innerHTML = heroMarkup(card);
+		currentId = card.id;
 	}
 
 	function stopHeroMotion(): void {
@@ -250,14 +269,26 @@ export function initHome(): void {
 	async function shuffleHero(): Promise<void> {
 		if (swapping || disposed) return;
 		swapping = true;
-		const next = pickOne(books, currentId);
+		const next = firstShuffle
+			? homeBooks.find((book) => book.id !== ssrBookId)!
+			: pickOne(homeBooks, currentId);
+		firstShuffle = false;
 		swapCount += 1;
 		try {
 			if (prefersReducedMotion()) {
 				renderHero(next.id);
+				const token = heroRun;
+				void loadCoverHTML().then(
+					(cover) => {
+						if (!disposed && token === heroRun) renderHero(next.id);
+					},
+					() => undefined,
+				);
 				return;
 			}
 			const gsap = await getGsap();
+			coverPrimed = true;
+			void loadCoverHTML();
 			if (!disposed) await swapHero(next.id, gsap);
 		} catch (error) {
 			console.warn("[nice-books] 主书动效不可用，直接替换：", error);
@@ -270,19 +301,30 @@ export function initHome(): void {
 	async function renderGroup(
 		groupIds: string[],
 		withStagger: boolean,
+		loadCoverWhenNeeded = false,
 	): Promise<void> {
 		const run = groupRun;
-		const cover = await loadCoverHTML();
+		const cover = coverPrimed
+			? await loadCoverHTML()
+			: loadCoverWhenNeeded
+				? await loadCoverHTML()
+				: null;
 		if (disposed || abort.signal.aborted || run !== groupRun) return;
 		grid.innerHTML = groupIds
 			.map((id, i) => {
-				const book = books.find((b) => b.id === id);
-				if (!book) return "";
-				return bookCardHTML(
-					book,
-					cover,
-					withStagger ? i * 45 : undefined,
-				);
+				const card = cardFor(id);
+				if (!card) return "";
+				if (!withStagger) return card.card;
+				if (cover) {
+					const book = featuredHomeBooks.find((b) => b.id === id);
+					if (book)
+						return bookCardHTML(
+							{ ...book, tags: [], excerpts: [] },
+							cover,
+							i * 45,
+						);
+				}
+				return setCardDelay(card.card, i);
 			})
 			.join("");
 		group = groupIds;
@@ -293,11 +335,12 @@ export function initHome(): void {
 		for (const animation of grid.getAnimations({ subtree: true }))
 			animation.cancel();
 		groupAnimations = [];
-		const next = sampleUnique(featuredBooks, FEATURED_COUNT, group);
+		const next = sampleUnique(featuredHomeBooks, FEATURED_COUNT, group);
 		if (prefersReducedMotion()) {
 			await renderGroup(
 				next.map((b) => b.id),
 				false,
+				true,
 			);
 			return;
 		}
@@ -324,6 +367,7 @@ export function initHome(): void {
 		await renderGroup(
 			next.map((b) => b.id),
 			true,
+			true,
 		);
 		if (disposed || token !== groupRun) return;
 		groupAnimations = grid.getAnimations({ subtree: true });
@@ -333,12 +377,10 @@ export function initHome(): void {
 		groupAnimations = [];
 	}
 
-	const first = pickOne(books, ssrBookId);
-	void renderHero(first.id).catch((error) => {
-		if (!disposed) console.error("[nice-books] 今日好书重绘失败：", error);
-	});
+	const first = pickOne(homeBooks, ssrBookId);
+	renderHero(first.id);
 	void renderGroup(
-		sampleUnique(featuredBooks, FEATURED_COUNT, ssrGroupIds).map(
+		sampleUnique(featuredHomeBooks, FEATURED_COUNT, ssrGroupIds).map(
 			(b) => b.id,
 		),
 		true,

@@ -12,6 +12,10 @@ import {
 	tagPillHTML,
 } from "../nice-books/lib/render";
 import { coverHTML } from "../nice-books/lib/cover";
+import {
+	homeCardsFor,
+	homeCardsScript,
+} from "../nice-books/lib/home-cards";
 import SiteHead from "../nice-books/components/SiteHead.astro";
 import SiteHeader from "../nice-books/components/SiteHeader.astro";
 import SiteFooter from "../nice-books/components/SiteFooter.astro";
@@ -19,6 +23,7 @@ import { sitePath } from "../config";
 
 const ssrBook = books[0]!;
 const ssrGroup = featuredBooks.slice(0, 6);
+const homeCardScript = homeCardsScript(homeCardsFor(books, coverHTML));
 const topTags = allTags().slice(0, 6);
 const shuffleBtnClass =
 	"nb-shuffle inline-flex min-h-11 cursor-pointer items-center gap-[7px] rounded-[3px] border border-[rgba(168,67,60,0.5)] bg-nb-surface px-4 py-2 text-[13.5px] text-nb-seal transition-[border-color,background,transform,color] duration-[160ms] hover:-translate-y-px hover:border-nb-seal hover:bg-[rgba(168,67,60,0.06)] active:translate-y-0 disabled:translate-y-0 disabled:cursor-wait disabled:opacity-60";
@@ -150,6 +155,7 @@ const shuffleBtnClass =
 							.join("")}
 					/>
 				</ul>
+				<Fragment set:html={homeCardScript} />
 			</section>
 
 			<!-- 03 探索更多 -->

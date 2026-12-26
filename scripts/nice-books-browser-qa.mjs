@@ -1,18 +1,25 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { chromium } from "playwright";
 import {
 	observeErrors,
+	observeResources,
 	proveSwupNavigation,
 	readRenderedFonts,
 	waitForPage,
 } from "./lib/browser-proof.mjs";
+import { coverRequestProof } from "./lib/cover-request-proof.mjs";
 
 const base = new URL(
 	process.env.NICE_BOOKS_BASE_URL ?? "http://localhost:4323/nice-books/",
 );
 assert.ok(base.pathname.endsWith("/"), "NICE_BOOKS_BASE_URL must end with /");
+const coverName = (await readdir(resolve("dist/_astro"))).find((name) =>
+	/^cover\.[^.]+\.js$/.test(name),
+);
+assert.ok(coverName, "built cover module is missing");
 const output = resolve(
 	"output/nice-books-browser",
 	new Date().toISOString().replaceAll(":", "-"),
@@ -33,7 +40,11 @@ const context = await browser.newContext({
 });
 const page = await context.newPage();
 const invalidUrl = new URL("99/", base).href;
-const errors = observeErrors(page, {
+const coverAsset = /\/_astro\/cover\.[^/]+\.js$/;
+const isCoverRequest = (url) => coverAsset.test(new URL(url).pathname);
+const homeResources = observeResources(page);
+report.coverRequests = { initial: [], afterHero: [], afterGroup: [] };
+	const errors = observeErrors(page, {
 	expectedHttpErrors: [
 		{ url: invalidUrl, status: 404, resourceType: "document" },
 		{ url: invalidUrl, status: 404, resourceType: "fetch" },
@@ -80,6 +91,86 @@ try {
 			report.fonts.push(await readRenderedFonts(page, selector));
 		}
 	});
+	await check("home initial and refresh do not request cover generator", async () => {
+		for (const reload of [false, true]) {
+			homeResources.clear();
+			await page.goto(base.href, { waitUntil: "domcontentloaded" });
+			if (reload) await page.reload({ waitUntil: "domcontentloaded" });
+			await page.waitForSelector("#nb-hero .hero-title a");
+			const ssrId = await page.getAttribute("#nb-hero", "data-ssr-book-id");
+			await page.waitForFunction(
+				(expectedSsrId) =>
+					document
+						.querySelector("#nb-hero .hero-title a")
+						?.getAttribute("href") !== `/nice-books/${expectedSsrId}/`,
+				ssrId,
+			);
+			await page.waitForFunction(
+				() =>
+					typeof window.__nbCoverLoaded === "function" &&
+					window.__nbCoverLoaded() === false,
+			);
+			assert.deepEqual(homeResources.names.filter(isCoverRequest), []);
+			report.coverRequests.initial.push(
+				homeResources.names.filter(isCoverRequest),
+			);
+		}
+	});
+	await check("home first shuffle loads one shared cover module", async () => {
+		const interactionPage = await context.newPage();
+		const resources = observeResources(interactionPage);
+		try {
+			await interactionPage.goto(base.href, {
+				waitUntil: "domcontentloaded",
+			});
+			await waitForPage(interactionPage, {
+				url: base.href,
+				selector: "#nb-hero",
+			});
+			const initial = coverRequestProof(resources.names, coverName);
+			assert.equal(initial.count, 0, JSON.stringify(initial));
+			resources.clear();
+			await interactionPage.click("#nb-today-shuffle");
+			await interactionPage.waitForFunction(
+				() =>
+					(document.querySelector("#nb-hero")?.textContent ?? "").includes(
+						"本次已换 1 次",
+					),
+				null,
+				{ timeout: 15000 },
+			);
+			const afterHero = coverRequestProof(resources.names, coverName);
+			resources.clear();
+			await interactionPage.click("#nb-featured-shuffle");
+			await interactionPage.waitForFunction(
+				() =>
+					document.querySelector("#nb-featured-shuffle")?.getAttribute(
+						"aria-busy",
+					) !== "true",
+				null,
+				{ timeout: 15000 },
+			);
+			const afterGroup = coverRequestProof(resources.names, coverName);
+			assert.equal(afterHero.count, 1, JSON.stringify(afterHero));
+			assert.equal(afterGroup.count, 0, JSON.stringify(afterGroup));
+			report.coverRequests.afterHero = afterHero;
+			report.coverRequests.afterGroup = afterGroup;
+		} finally {
+			resources.stop();
+			await interactionPage.close();
+		}
+	});
+	await page.goto(new URL("01/", base).href, {
+		waitUntil: "domcontentloaded",
+	});
+	await waitForPage(page, {
+		url: new URL("01/", base).href,
+		selector: "article h1",
+		text: "百年孤独",
+	});
+	report.coverRequests.beforeDetailCover = homeResources.names.filter(
+		isCoverRequest,
+	);
 	const related = page.locator(".nb-related-grid > li").first();
 	const relatedTitle = (await related.locator("h3").textContent()).trim();
 	const relatedUrl = new URL(

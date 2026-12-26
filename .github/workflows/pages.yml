@@ -43,6 +43,9 @@ jobs:
       - name: Test and build static site
         run: pnpm build
 
+      - name: Verify home payload
+        run: pnpm verify:home-payload
+
       - name: Verify Pages artifact
         run: pnpm verify:pages-artifact
 

@@ -5,46 +5,21 @@
  * 的写出与读取校验也归这里，渲染层只嵌入产物。
  */
 import type { CoverIdentity } from "../types";
-import { siteConfig, sitePath } from "../../config";
 import { coverFamilyForId, type CoverFamily } from "./display";
 import { escapeMarkup as escapeXml } from "./escape-markup";
+import { resolveCoverUrl } from "./cover-path";
 
 export { COVER_FAMILY_BY_ID, coverFamilyForId } from "./display";
 export type { CoverFamily } from "./display";
 export type { CoverIdentity } from "../types";
 
-/**
- * 书封路径判断：唯一实现，书目校验、渲染与测试共用。
- * 合法值仅为 null，或非空字符串且以单个 / 开头、不以 // 开头、
- * 不带当前部署基路径（`siteConfig.basePath`）。只判断字符串约定，不访问文件系统。
- */
-export function isCoverPath(value: unknown): boolean {
-	if (value === null) return true;
-	return coverPathProblem(value) === null;
-}
+/** 书封内部所需的图片地址；同书信息本身仍不携带 coverUrl。 */
+export type CoverUrlInput = string | null;
 
-function coverPathProblem(value: unknown): string | null {
-	if (typeof value !== "string") return "必须为字符串";
-	if (value === "/" || value === "") return "不得为空路径";
-	if (!value.startsWith("/")) return "必须以单个 / 开头";
-	if (value.startsWith("//")) return "不得以 // 开头的协议相对地址";
-	const base = siteConfig.basePath;
-	if (value === base || value.startsWith(`${base}/`)) {
-		return `不得包含部署基路径 ${base}（coverUrl 只保存站内本地路径）`;
-	}
-	return null;
-}
-
-/**
- * 书封地址解析：规范路径 → 只添加一次部署基路径的公开地址。
- * 非法输入明确抛错，不自动去前缀、不静默返回原值。
- */
-export function resolveCoverUrl(path: unknown): string {
-	const problem = coverPathProblem(path);
-	if (problem !== null) {
-		throw new Error(`coverUrl 非法（${problem}）：${String(path)}`);
-	}
-	return sitePath(path as string);
+/** 客户端书卡只学习这个小接口，内部 SVG 生成保持在按需 chunk。 */
+export interface CoverHTML {
+	inner(book: CoverIdentity, coverUrl: CoverUrlInput): string;
+	shellColorStyle(book: CoverIdentity): string;
 }
 
 /** 图片书封的结构化载荷属性名（与共享标记 data-nb-cover 成对出现）。 */
@@ -156,6 +131,18 @@ function paletteFor(book: CoverIdentity): Palette {
 export function coverShellColor(book: CoverIdentity): string {
 	return paletteFor(book).bg;
 }
+
+/** 渲染器在客户端重绘时使用：封面内部与程序化外壳颜色同源。 */
+export const coverHTML: CoverHTML = {
+	inner(book, coverUrl) {
+		return coverUrl
+			? coverImageHTML(book, resolveCoverUrl(coverUrl))
+			: generateCoverSvg(book);
+	},
+	shellColorStyle(book) {
+		return `--book-cover-color:${coverShellColor(book)}`;
+	},
+};
 
 function coverTitleLines(title: string): string[] {
 	const chars = Array.from(title);

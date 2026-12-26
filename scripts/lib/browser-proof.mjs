@@ -161,6 +161,28 @@ export async function proveSwupNavigation(
 // options.expectedHttpErrors: exact { url, status, resourceType } rules to tolerate.
 // options.classifyRequestFailure({ url, error }): return a category string to tolerate
 // a failed request, or null to let it fail the verdict. The module hardcodes no host.
+/** 记录页面资源请求，用于证明某模块在指定时机前没有加载。 */
+export function observeResources(page) {
+	const resources = [];
+	const isModule = (url) => /\.(?:m?js|ts)$/.test(new URL(url).pathname);
+	const onRequest = (request) => {
+		const url = request.url();
+		if (isModule(url)) resources.push(url);
+	};
+	page.on("request", onRequest);
+	return {
+		get names() {
+			return resources.slice();
+		},
+		clear() {
+			resources.length = 0;
+		},
+		stop() {
+			page.off("request", onRequest);
+		},
+	};
+}
+
 export function observeErrors(pageOrPages, options = {}) {
 	const { expectedHttpErrors = [], classifyRequestFailure = null } =
 		Array.isArray(options) ? { expectedHttpErrors: options } : options;

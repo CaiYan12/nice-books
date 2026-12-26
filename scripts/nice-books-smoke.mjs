@@ -3,8 +3,11 @@
 // 覆盖：首页随机契约、换一换 loading/去重、推荐组整组替换、reduced-motion。
 // 台子（check / 汇总 / 退出码）来自 scripts/lib/smoke-harness.mjs；浏览器错误的采集与终局判定由 scripts/lib/browser-proof.mjs 的 observeErrors 负责，本文件只写判据。
 // NICE_BOOKS_BASE_URL 传的是**完整页面地址**（默认含 /nice-books/），不是站点根。
+import { readFile, readdir } from "node:fs/promises";
+import { resolve } from "node:path";
 import {
 	observeErrors,
+	observeResources,
 	proveSwupNavigation,
 } from "./lib/browser-proof.mjs";
 import { makeHarness } from "./lib/smoke-harness.mjs";
@@ -19,6 +22,18 @@ const harness = makeHarness({
 });
 const baseUrl = harness.base;
 const { check } = harness;
+const mainScriptFile = (await readdir(resolve("dist/_astro"))).find((name) =>
+	/^main(?:\.[^.]+)?\.js$/.test(name),
+);
+const mainScriptSource = mainScriptFile
+	? await readFile(resolve("dist/_astro", mainScriptFile), "utf8")
+	: "";
+const coverFile =
+	mainScriptSource.match(
+		/import\(\s*[`"'](?:\.\/|\/nice-books\/_astro\/)?(cover(?:\.[^`"'./]+)?\.js)[`"']\s*\)/,
+	)?.[1] ?? null;
+const isCoverResource = (url) =>
+	/\/cover(?:\.[^/]+)?\.js$/.test(new URL(url).pathname);
 const invalidUrl = new URL("/nice-books/99/", baseUrl).href;
 
 // 只按真实主机名识别 jsDelivr 字体 CDN；localhost 路径或查询串含同名字样不算外部资源。
@@ -107,6 +122,34 @@ async function openArchiveAttemptPage(context, url, renderFaults = 0) {
 	}
 	await page.goto(url, { waitUntil: "domcontentloaded" });
 	return { page, pageErrors };
+}
+
+async function proveCoverLazyLoad(context, url) {
+	const page = await context.newPage();
+	const resources = observeResources(page);
+	try {
+		const response = await page.goto(url, { waitUntil: "networkidle" });
+		await page.waitForSelector("#nb-hero .hero-title", {
+			timeout: 15000,
+		});
+		await page.waitForFunction(
+			() => document.querySelectorAll("#nb-featured-grid > li").length === 6,
+			null,
+			{ timeout: 15000 },
+		);
+		const loadedCover = resources.names.filter(isCoverResource);
+		check(
+			"首页完整书封模块只加载一次并作为书卡重绘与图片失败共用的按需模块",
+			Boolean(coverFile) &&
+				response?.status() === 200 &&
+				loadedCover.length === 1 &&
+				new URL(loadedCover[0]).pathname.endsWith(`/${coverFile}`),
+			JSON.stringify({ coverFile, loadedCover }),
+		);
+	} finally {
+		resources.stop();
+		await page.close();
+	}
 }
 
 // Swup 自身可能在页面稳定时 replaceState；只在显式开启的动作窗口内计数。
@@ -247,6 +290,8 @@ try {
 			navActive.border === "rgb(168, 67, 60)",
 		JSON.stringify(navActive),
 	);
+	if (new URL(baseUrl).hostname === "localhost")
+		await proveCoverLazyLoad(context, baseUrl);
 
 	const ssrId = await page.getAttribute("#nb-hero", "data-ssr-book-id");
 	const initialId = await heroId();
@@ -621,8 +666,25 @@ try {
 		const coverPage = await context.newPage();
 		coverErrors.push(...collectLocalPageErrors(coverPage));
 		await coverPageSetup(coverPage);
+		const coverResources = observeResources(coverPage);
 		await coverPage.goto(archiveUrl, { waitUntil: "domcontentloaded" });
+		const coverBefore = coverResources.names.filter(isCoverResource);
 		const first = await coverRender(coverPage, coverBookLabel);
+		const coverAfter = coverResources.names.filter(isCoverResource);
+		coverResources.stop();
+		check(
+			`书库首次绘制前没有加载完整书封模块（${pagePath}）`,
+			Boolean(coverFile) &&
+				!mainScriptSource.includes("data-nb-cover-book") &&
+				coverBefore.length === 0,
+			JSON.stringify({ coverFile, mainScriptFile, coverBefore }),
+		);
+		check(
+			`书库首次绘制后才按需加载同一书封模块（${pagePath}）`,
+			coverAfter.length === 1 &&
+				new URL(coverAfter[0]).pathname.endsWith(`/${coverFile}`),
+			JSON.stringify({ coverFile, coverAfter }),
+		);
 		check(
 			`真实渲染器按数据请求规范本地图片书封并被中止（${pagePath}）`,
 			coverAborted.includes(coverFailureUrl) &&
@@ -1199,6 +1261,7 @@ try {
 	await page.waitForSelector("#nb-archive-grid li", { timeout: 15000 });
 	await page.locator('#nb-tag-filter button[data-tag="文学"]').focus();
 	await page.keyboard.press("Enter");
+	await page.waitForTimeout(250);
 	const tagKeyboardState = await page.evaluate(() => {
 		const button = document.activeElement;
 		return {

@@ -1,7 +1,7 @@
 // books 数据集契约校验。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isCoverPath } from "../lib/cover";
+import { isCoverPath } from "../lib/cover-path";
 import {
 	allTags,
 	books,

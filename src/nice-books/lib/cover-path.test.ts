@@ -1,8 +1,18 @@
 // 书封路径契约：规范性判断、解析器只添加一次部署基路径、非法输入明确抛错。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isCoverPath, resolveCoverUrl } from "./cover";
+import { readFile } from "node:fs/promises";
+import { isCoverPath, resolveCoverUrl } from "./cover-path";
 import { siteConfig, sitePath } from "../../config";
+
+test("数据校验不静态依赖带封面生成器的模块", async () => {
+	const dataSource = await readFile(
+		new URL("../data/books.ts", import.meta.url),
+		"utf8",
+	);
+	assert.match(dataSource, /from "\.\.\/lib\/cover-path"/);
+	assert.doesNotMatch(dataSource, /from "\.\.\/lib\/cover"/);
+});
 
 test("规范书封路径解析为只带一次部署基路径的公开地址", () => {
 	assert.equal(resolveCoverUrl("/covers/01.jpg"), "/nice-books/covers/01.jpg");

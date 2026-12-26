@@ -8,6 +8,7 @@ import { pickOne, sampleUnique } from "../lib/random";
 import { bookCardHTML, heroCardHTML } from "../lib/render";
 import {
 	bindShuffle,
+	loadCoverHTML,
 	prefersReducedMotion,
 	registerPageCleanup,
 	qs,
@@ -71,10 +72,12 @@ export function initHome(): void {
 	let swapCount = 0;
 	let group: string[] = ssrGroupIds;
 
-	function renderHero(bookId: string): void {
+	async function renderHero(bookId: string): Promise<void> {
 		const book = books.find((b) => b.id === bookId);
 		if (!book || disposed) return;
-		heroWrap.innerHTML = heroCardHTML(book, swapCount);
+		const cover = await loadCoverHTML();
+		if (disposed || abort.signal.aborted) return;
+		heroWrap.innerHTML = heroCardHTML(book, cover, swapCount);
 		currentId = book.id;
 	}
 
@@ -264,12 +267,22 @@ export function initHome(): void {
 		}
 	}
 
-	function renderGroup(groupIds: string[], withStagger: boolean): void {
+	async function renderGroup(
+		groupIds: string[],
+		withStagger: boolean,
+	): Promise<void> {
+		const run = groupRun;
+		const cover = await loadCoverHTML();
+		if (disposed || abort.signal.aborted || run !== groupRun) return;
 		grid.innerHTML = groupIds
 			.map((id, i) => {
 				const book = books.find((b) => b.id === id);
 				if (!book) return "";
-				return bookCardHTML(book, withStagger ? i * 45 : undefined);
+				return bookCardHTML(
+					book,
+					cover,
+					withStagger ? i * 45 : undefined,
+				);
 			})
 			.join("");
 		group = groupIds;
@@ -282,7 +295,7 @@ export function initHome(): void {
 		groupAnimations = [];
 		const next = sampleUnique(featuredBooks, FEATURED_COUNT, group);
 		if (prefersReducedMotion()) {
-			renderGroup(
+			await renderGroup(
 				next.map((b) => b.id),
 				false,
 			);
@@ -308,10 +321,11 @@ export function initHome(): void {
 			groupAnimations.map((animation) => animation.finished),
 		);
 		if (disposed || token !== groupRun) return;
-		renderGroup(
+		await renderGroup(
 			next.map((b) => b.id),
 			true,
 		);
+		if (disposed || token !== groupRun) return;
 		groupAnimations = grid.getAnimations({ subtree: true });
 		await Promise.allSettled(
 			groupAnimations.map((animation) => animation.finished),
@@ -320,13 +334,23 @@ export function initHome(): void {
 	}
 
 	const first = pickOne(books, ssrBookId);
-	renderHero(first.id);
-	renderGroup(
+	void renderHero(first.id).catch((error) => {
+		if (!disposed) console.error("[nice-books] 今日好书重绘失败：", error);
+	});
+	void renderGroup(
 		sampleUnique(featuredBooks, FEATURED_COUNT, ssrGroupIds).map(
 			(b) => b.id,
 		),
 		true,
-	);
+	)
+		.then(() => {
+			if (disposed) return;
+			groupAnimations = grid.getAnimations({ subtree: true });
+		})
+		.catch((error) => {
+			if (!disposed)
+				console.error("[nice-books] 推荐组重绘失败：", error);
+		});
 
 	// 预热 chunk，首次点击无需附加人为等待；首入编排总时长约 430ms。
 	void getGsap()

@@ -8,11 +8,12 @@
 import { books, getSameShelf } from "../nice-books/data/books";
 import type { Book } from "../nice-books/types";
 import {
-	coverHTML,
 	noteHTML,
 	tagPillHTML,
 	bookCardHTML,
+	coverHTML as coverShellHTML,
 } from "../nice-books/lib/render";
+import { coverHTML } from "../nice-books/lib/cover";
 import { formatAuthors } from "../nice-books/lib/format";
 import SiteHead from "../nice-books/components/SiteHead.astro";
 import SiteHeader from "../nice-books/components/SiteHeader.astro";
@@ -92,7 +93,7 @@ const metaDescription =
 						class="col-start-1 row-span-3 row-start-1 self-start max-w-[230px] max-[820px]:col-auto max-[820px]:row-auto max-[820px]:row-span-1 max-[820px]:mx-auto max-[820px]:order-2 max-[540px]:max-w-[190px]"
 					>
 						<Fragment
-							set:html={coverHTML(book, {
+							set:html={coverShellHTML(book, coverHTML, {
 								marker: true,
 								variant: "hero",
 							})}
@@ -226,7 +227,7 @@ const metaDescription =
 							<Fragment
 								set:html={sameShelf
 									.map((b) =>
-										bookCardHTML(b, undefined, {
+										bookCardHTML(b, coverHTML, undefined, {
 											related: true,
 										}),
 									)

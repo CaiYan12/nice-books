@@ -7,16 +7,19 @@
  * content 含 .ts，此处类名会被正常生成。
  */
 
-import {
-	coverImageHTML,
-	coverShellColor,
-	generateCoverSvg,
-	resolveCoverUrl,
-} from "./cover";
+import type { CoverHTML } from "./cover";
+import { resolveCoverUrl } from "./cover-path";
 import { escapeMarkup } from "./escape-markup";
 import { geometryStyle, type CoverDisplayVariant } from "./book-geometry";
 import { bookHref, formatAuthors, formatMetaLine, tagHref } from "./format";
 import type { Book, CoverIdentity } from "../types";
+
+/**
+ * 服务端可按需传入书封生成器；客户端书卡构造器只接收书封构造函数，由调用方
+ * 在首次重绘时动态导入。这样图片失败兜底与客户端封面构造共用同一个 chunk，
+ * 页面仅仅加载时不会取出整套 SVG 生成代码。
+ */
+export type { CoverHTML } from "./cover";
 
 export function esc(s: string): string {
 	return escapeMarkup(s);
@@ -36,17 +39,13 @@ export function coverIdentityOf(book: Book): CoverIdentity {
 /** 书封外壳：统一坐标系中的硬壳、页块、书脊与可选腰封。 */
 export function coverHTML(
 	book: Book,
+	buildCover: CoverHTML,
 	opts?: { marker?: boolean; thin?: boolean; variant?: CoverDisplayVariant },
 ): string {
 	const variant = opts?.variant ?? (opts?.thin ? "list" : "card");
 	const shellCls = ["nb-cover", `nb-cover--${variant}`]
 		.filter(Boolean)
 		.join(" ");
-	// 书封内部内容归书封模块：渲染只选外壳并嵌入它写出的结果。
-	const identity = coverIdentityOf(book);
-	const inner = book.coverUrl
-		? coverImageHTML(identity, resolveCoverUrl(book.coverUrl))
-		: generateCoverSvg(identity);
 	const marker = opts?.marker
 		? `<i class="nb-book-marker" aria-hidden="true"></i>`
 		: "";
@@ -58,11 +57,12 @@ export function coverHTML(
 				`<i class="nb-obi-back-return" aria-hidden="true"></i>` +
 				`</span>`
 			: "";
-	const shellStyle = `${geometryStyle(variant)};--book-cover-color:${coverShellColor(identity)}`;
+	const identity = coverIdentityOf(book);
+	const shellStyle = `${geometryStyle(variant)};${buildCover.shellColorStyle(identity)}`;
 	return (
 		`<div class="nb-book3d nb-book3d-${variant}${opts?.thin ? " nb-book3d-thin" : ""}" style="${shellStyle}">` +
 		`<div class="nb-book3d-object">` +
-		`<div class="nb-front-board"><div class="nb-front-artwork ${shellCls}">${inner}</div></div>` +
+		`<div class="nb-front-board"><div class="nb-front-artwork ${shellCls}">${buildCover.inner(identity, book.coverUrl)}</div></div>` +
 		`<div class="nb-back-board nb-book3d-back"><div class="nb-back-artwork" aria-hidden="true"></div></div>` +
 		`<div class="nb-spine-body nb-book3d-spine"><div class="nb-spine-artwork" aria-hidden="true"></div></div>` +
 		`<i class="nb-page-top nb-book3d-top" aria-hidden="true"></i>` +
@@ -124,6 +124,7 @@ const CARD_BASE = "nb-book-card border-b border-nb-border bg-transparent";
 /** 书架网格卡片（真 <a> 整卡可点；delayMs 传入时附带级联入场） */
 export function bookCardHTML(
 	book: Book,
+	buildCover: CoverHTML,
 	delayMs?: number,
 	opts?: { related?: boolean },
 ): string {
@@ -136,7 +137,7 @@ export function bookCardHTML(
 	return (
 		`<li class="${CARD_BASE} nb-book-card--shelf-style${opts?.related ? " nb-related-book-card" : ""}${stagger}">` +
 		`<a class="group block p-[13px] pb-4 no-underline" href="${esc(bookHref(book))}">` +
-		coverHTML(book, { variant: "card" }) +
+		coverHTML(book, buildCover, { variant: "card" }) +
 		`<h3 class="${titleClass}">${esc(book.title)}</h3>` +
 		`<p class="${authorsClass}">${esc(formatAuthors(book))}</p>` +
 		`<p class="mt-2.5 flex flex-wrap gap-1.5">${book.tags
@@ -148,7 +149,11 @@ export function bookCardHTML(
 }
 
 /** 今日好书 Hero 卡（首页视觉核心；swapCount > 0 时显示换书计数） */
-export function heroCardHTML(book: Book, swapCount = 0): string {
+export function heroCardHTML(
+	book: Book,
+	buildCover: CoverHTML,
+	swapCount = 0,
+): string {
 	const countNote =
 		swapCount > 0
 			? ` <span class="opacity-80">· 本次已换 ${swapCount} 次</span>`
@@ -156,7 +161,7 @@ export function heroCardHTML(book: Book, swapCount = 0): string {
 	return (
 		`<article class="nb-hero-card grid grid-cols-[280px_1fr] gap-12 max-[960px]:grid-cols-[240px_1fr] max-[960px]:gap-8 max-[820px]:grid-cols-1">` +
 		`<a class="nb-hero-book nb-hero-book--shelf-style block w-full max-w-[250px] rotate-[-1.4deg] self-start justify-self-center no-underline transition-transform duration-200 max-[820px]:max-w-[220px]" href="${esc(bookHref(book))}" aria-label="查看《${esc(book.title)}》详情">` +
-		coverHTML(book, { marker: true, variant: "hero" }) +
+		coverHTML(book, buildCover, { marker: true, variant: "hero" }) +
 		`</a>` +
 		`<div class="nb-hero-copy">` +
 		`<p class="mb-2.5 text-[13px] tracking-[1px] text-nb-muted"><span class="font-nb-mono tracking-[0.5px] text-nb-seal">No.${esc(book.id)}</span> · 藏书编号${countNote}</p>` +
@@ -171,10 +176,10 @@ export function heroCardHTML(book: Book, swapCount = 0): string {
 }
 
 /** 书库列表视图行（次方案；≤640px 隐藏标签列） */
-export function listRowHTML(book: Book): string {
+export function listRowHTML(book: Book, buildCover: CoverHTML): string {
 	return (
 		`<li><a class="group nb-book-list-row grid grid-cols-[48px_1fr_auto] items-center gap-[18px] border-b border-dashed border-nb-border px-2 py-3 no-underline transition-colors duration-150 hover:bg-[rgba(252,249,240,0.9)] max-[640px]:grid-cols-[42px_1fr] max-[640px]:gap-3.5" href="${esc(bookHref(book))}">` +
-		`<span class="w-12 self-center max-[640px]:w-[42px]">${coverHTML(book, { thin: true, variant: "list" })}</span>` +
+		`<span class="w-12 self-center max-[640px]:w-[42px]">${coverHTML(book, buildCover, { thin: true, variant: "list" })}</span>` +
 		`<span class="block min-w-0">` +
 		`<span class="block font-nb-serif text-[15.5px] font-bold text-nb-ink group-hover:text-nb-blue">${esc(book.title)}</span>` +
 		`<span class="mt-0.5 block text-[13px] text-nb-muted">${esc(formatAuthors(book))} · ${esc(book.publisher)} · ${book.firstEdition.year}</span>` +

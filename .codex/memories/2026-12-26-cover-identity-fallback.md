@@ -31,6 +31,12 @@
 - 当前 70 条书目 `coverUrl` 仍全为 `null`，本工单未引入任何真实图片书封；结论只覆盖“路径已配置时的能力”。
 - `node_modules` 在本 worktree 由 `pnpm install --offline --frozen-lockfile` 按既有 store 重建，锁文件与 `package.json` 均未改动。
 
+## 2026-12-26 书封生成器独立懒加载
+
+此前的 `INEFFECTIVE_DYNAMIC_IMPORT` 来自 `books.ts` 和 `render.ts` 静态引入含 SVG 生成器的 `cover.ts`，所以 `shared.ts` 的懒加载无法拆出 chunk。现由 `lib/cover-path.ts` 单独持有书封路径判断与地址解析，数据校验只依赖它。`render.ts` 的书卡构造器接收 `CoverHTML`，首页与书库首次客户端书卡重绘才由 `shared.ts#loadCoverHTML()` 导入 `cover.ts`，图片失败监听与书卡重绘共用同一个动态模块。`pages/index.astro` 与服务端详情渲染显式传入 `cover.ts` 的 `coverHTML` 构造器。
+
+实测 `pnpm build` 不再出现 `INEFFECTIVE_DYNAMIC_IMPORT`，产物生成独立 `cover.*.js`，不再出现在 `main.*.js`。正常首页首屏与书库不加载该文件；首页换书、推荐组替换及书库重绘时才加载。图片加载失败后仍由该模块生成同书 SVG。完整浏览器网络与兜底链路证据见 [浏览器验收工具](../../docs/browser-verification.md#2026-12-26-书封生成器独立懒加载)。
+
 ## 证据入口
 
 - 设计契约：[nice-books-design.md](../../docs/nice-books-design.md)「技术约束」。

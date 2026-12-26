@@ -65,6 +65,21 @@ export { prefersReducedMotion } from "../../utils/runtime/reduced-motion";
 
 export { esc } from "../lib/render";
 
+let coverHTMLRequest: Promise<import("../lib/cover").CoverHTML> | null =
+	null;
+
+/** 首次客户端书卡重绘时取书封构造器；失败兜底复用同一份动态模块。 */
+export function loadCoverHTML(): Promise<import("../lib/cover").CoverHTML> {
+	coverHTMLRequest ??= import("../lib/cover").then(
+		(module) => module.coverHTML,
+		(error) => {
+			coverHTMLRequest = null;
+			throw error;
+		},
+	);
+	return coverHTMLRequest;
+}
+
 /* 当前 Swup 页面注册的资源清理器。astro:before-swap 在 main 被替换前触发，
  * 所有 books 页面脚本都通过这里取消请求、计时器与动画。 */
 const pageCleanups = new Set<() => void>();

@@ -14,10 +14,11 @@ import {
 import {
 	COVER_FAMILY_BY_ID,
 	coverFamilyForId,
+	coverHTML as buildCover,
 	generateCoverSvg,
 	readCoverIdentity,
-	resolveCoverUrl,
 } from "./cover";
+import { resolveCoverUrl } from "./cover-path";
 
 test("所有书目均有固定封面族，未知 ID 回退文学族", () => {
 	assert.equal(Object.keys(COVER_FAMILY_BY_ID).length, books.length);
@@ -53,32 +54,32 @@ test("四个封面族有可辨识且确定的 SVG 构图", () => {
 test("书封支持 hero/card/list 三种展示规格与封面书签", () => {
 	const book = books[0]!;
 	assert.match(
-		coverHTML(book, { variant: "hero", marker: true }),
+		coverHTML(book, buildCover, { variant: "hero", marker: true }),
 		/nb-book3d-hero/,
 	);
-	assert.match(coverHTML(book, { variant: "card" }), /nb-cover--card/);
-	assert.match(coverHTML(book, { variant: "list" }), /nb-book3d-list/);
-	assert.match(coverHTML(book, { thin: true }), /nb-book3d-list/);
-	assert.match(coverHTML(book, { marker: true }), /nb-book-marker/);
-	assert.doesNotMatch(coverHTML(book, { marker: true }), /nb-book-tape/);
-	assert.match(coverHTML(book), /nb-book3d-object/);
-	assert.match(coverHTML(book), /nb-front-board/);
-	assert.match(coverHTML(book), /nb-front-artwork nb-cover/);
-	assert.match(coverHTML(book), /nb-back-board/);
-	assert.match(coverHTML(book), /nb-spine-body/);
-	assert.doesNotMatch(coverHTML(book), /nb-page-block/);
-	assert.match(coverHTML(book), /nb-page-top/);
-	assert.match(coverHTML(book), /nb-page-fore-edge/);
-	assert.match(coverHTML(book), /nb-page-bottom/);
+	assert.match(coverHTML(book, buildCover, { variant: "card" }), /nb-cover--card/);
+	assert.match(coverHTML(book, buildCover, { variant: "list" }), /nb-book3d-list/);
+	assert.match(coverHTML(book, buildCover, { thin: true }), /nb-book3d-list/);
+	assert.match(coverHTML(book, buildCover, { marker: true }), /nb-book-marker/);
+	assert.doesNotMatch(coverHTML(book, buildCover, { marker: true }), /nb-book-tape/);
+	assert.match(coverHTML(book, buildCover), /nb-book3d-object/);
+	assert.match(coverHTML(book, buildCover), /nb-front-board/);
+	assert.match(coverHTML(book, buildCover), /nb-front-artwork nb-cover/);
+	assert.match(coverHTML(book, buildCover), /nb-back-board/);
+	assert.match(coverHTML(book, buildCover), /nb-spine-body/);
+	assert.doesNotMatch(coverHTML(book, buildCover), /nb-page-block/);
+	assert.match(coverHTML(book, buildCover), /nb-page-top/);
+	assert.match(coverHTML(book, buildCover), /nb-page-fore-edge/);
+	assert.match(coverHTML(book, buildCover), /nb-page-bottom/);
 	assert.match(
-		coverHTML({ ...book, coverUrl: "/covers/01.jpg" }),
+		coverHTML({ ...book, coverUrl: "/covers/01.jpg" }, buildCover),
 		/src="\/nice-books\/covers\/01\.jpg"[\s\S]*?object-contain/,
 	);
 });
 
 test("图片书封只经解析器得到一次部署基路径的地址，不再手拼 sitePath", () => {
 	const book = books.find((b) => b.id === "01")!;
-	const html = coverHTML({ ...book, coverUrl: "/covers/01.jpg" });
+	const html = coverHTML({ ...book, coverUrl: "/covers/01.jpg" }, buildCover);
 	assert.ok(html.includes(`src="${resolveCoverUrl("/covers/01.jpg")}"`));
 	assert.equal(html.match(/\/nice-books\//g)?.length, 1);
 	assert.doesNotMatch(html, /nice-books\/nice-books/);
@@ -86,7 +87,7 @@ test("图片书封只经解析器得到一次部署基路径的地址，不再�
 
 test("图片书封由书封模块写出共享标记与单一结构化载荷，渲染不再逐项写字段", () => {
 	const book = books.find((b) => b.id === "01")!;
-	const html = coverHTML({ ...book, coverUrl: "/covers/01.jpg" });
+	const html = coverHTML({ ...book, coverUrl: "/covers/01.jpg" }, buildCover);
 	assert.match(html, / data-nb-cover(?=[ >])/);
 	assert.match(html, / data-nb-cover-book="/);
 	// 旧五属性读取已移除，渲染不再写它们。
@@ -118,7 +119,10 @@ test("图片书封由书封模块写出共享标记与单一结构化载荷，�
 test("图片书封载荷可让同书兜底重建与直接程序化生成逐字一致的 SVG", () => {
 	for (const id of ["01", "06", "03", "05"]) {
 		const book = books.find((b) => b.id === id)!;
-		const html = coverHTML({ ...book, coverUrl: `/covers/${id}.jpg` });
+		const html = coverHTML(
+			{ ...book, coverUrl: `/covers/${id}.jpg` },
+			buildCover,
+		);
 		const payload = html.match(/data-nb-cover-book="([^"]*)"/)?.[1] ?? "";
 		const decoded = payload
 			.replace(/&#39;/g, "'")
@@ -137,7 +141,7 @@ test("图片书封载荷可让同书兜底重建与直接程序化生成逐字�
 
 test("coverUrl 为 null 仍输出原程序化 SVG，不带 deployment 前缀", () => {
 	const book = books.find((b) => b.id === "02")!;
-	const html = coverHTML(book);
+	const html = coverHTML(book, buildCover);
 	assert.ok(html.includes(generateCoverSvg(coverIdentityOf(book))));
 	assert.doesNotMatch(html, /<img/);
 	assert.doesNotMatch(html, /\/nice-books\/covers/);
@@ -150,7 +154,10 @@ test("带部署前缀、协议相对或相对的 coverUrl 渲染时明确抛错�
 		"//cdn.example.com/covers/01.jpg",
 		"covers/01.jpg",
 	]) {
-		assert.throws(() => coverHTML({ ...book, coverUrl }), /coverUrl 非法/);
+		assert.throws(
+			() => coverHTML({ ...book, coverUrl }, buildCover),
+			/coverUrl 非法/,
+		);
 	}
 });
 
@@ -158,7 +165,7 @@ test("featured hero/card 有腰封，列表与普通书封均无腰封", () => {
 	const featured = books.find((book) => book.featured)!;
 	const plain = books.find((book) => !book.featured)!;
 	for (const variant of ["hero", "card"] as const) {
-		const featuredHTML = coverHTML(featured, { variant });
+		const featuredHTML = coverHTML(featured, buildCover, { variant });
 		assert.match(featuredHTML, /nb-sash/);
 		assert.match(featuredHTML, /nb-obi-front/);
 		assert.match(featuredHTML, /nb-obi-front-fold/);
@@ -170,36 +177,47 @@ test("featured hero/card 有腰封，列表与普通书封均无腰封", () => {
 			new RegExp(featured.recommendationReason.slice(0, 8)),
 		);
 	}
-	assert.doesNotMatch(coverHTML(featured, { variant: "list" }), /nb-sash/);
+	assert.doesNotMatch(
+		coverHTML(featured, buildCover, { variant: "list" }),
+		/nb-sash/,
+	);
 	for (const variant of ["hero", "card", "list"] as const)
-		assert.doesNotMatch(coverHTML(plain, { variant }), /nb-sash/);
-	const relatedHTML = bookCardHTML(featured, undefined, { related: true });
+		assert.doesNotMatch(coverHTML(plain, buildCover, { variant }), /nb-sash/);
+	const relatedHTML = bookCardHTML(featured, buildCover, undefined, {
+		related: true,
+	});
 	assert.match(relatedHTML, /nb-book-card--shelf-style/);
 	assert.match(relatedHTML, /nb-related-book-title/);
 	assert.match(relatedHTML, /nb-book-authors/);
 	assert.doesNotMatch(relatedHTML, /group-hover:text-nb-blue/);
-	assert.match(bookCardHTML(featured), /nb-book-authors/);
-	assert.match(heroCardHTML(featured), /nb-hero-book--shelf-style/);
+	assert.match(bookCardHTML(featured, buildCover), /nb-book-authors/);
+	assert.match(
+		heroCardHTML(featured, buildCover),
+		/nb-hero-book--shelf-style/,
+	);
 });
 
 test("所有书目均可输出三档封面，辅助字号不低于 13px", () => {
 	for (const book of books) {
 		for (const variant of ["hero", "card", "list"] as const) {
-			const html = coverHTML(book, { variant });
+			const html = coverHTML(book, buildCover, { variant });
 			assert.match(html, new RegExp(`nb-cover--${variant}`));
 			assert.doesNotMatch(html, /text-(?:xs|\[11px\]|\[12\.5px\])/);
 		}
 	}
-	assert.doesNotMatch(heroCardHTML(books[0]!), /text-xs|text-\[12\.5px\]/);
+	assert.doesNotMatch(
+		heroCardHTML(books[0]!, buildCover),
+		/text-xs|text-\[12\.5px\]/,
+	);
 });
 
 test("荐语标题可在详情页关闭，首页默认显示", () => {
 	const book = books[0]!;
 	assert.match(noteHTML(book), /站长荐语/);
 	assert.doesNotMatch(noteHTML(book, { showLabel: false }), /站长荐语/);
-	assert.match(heroCardHTML(book), /nb-hero-book/);
-	assert.match(heroCardHTML(book), /nb-hero-copy/);
-	assert.match(listRowHTML(book), /group nb-book-list-row/);
+	assert.match(heroCardHTML(book, buildCover), /nb-hero-book/);
+	assert.match(heroCardHTML(book, buildCover), /nb-hero-copy/);
+	assert.match(listRowHTML(book, buildCover), /group nb-book-list-row/);
 });
 
 test("荐语渲染转义 HTML 特殊字符，esc 保留空值兼容行为", () => {

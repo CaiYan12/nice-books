@@ -6,7 +6,12 @@
 import { searchBooks } from "../lib/search";
 import type { Book } from "../types";
 import { bookCardHTML, listRowHTML, tagPillHTML } from "../lib/render";
-import { prefersReducedMotion, qs, registerPageCleanup } from "./shared";
+import {
+	loadCoverHTML,
+	prefersReducedMotion,
+	qs,
+	registerPageCleanup,
+} from "./shared";
 import { sitePath } from "../../config";
 
 const PAGE_SIZE = 12;
@@ -220,7 +225,7 @@ export function initArchive(): void {
 						.join("");
 			}
 
-			function render(): void {
+			async function render(): Promise<void> {
 				const filtered = searchBooks(all, state.q, state.tag);
 				const visible = filtered.slice(0, state.shown);
 				let line = `共 ${all.length} 本藏书`;
@@ -234,11 +239,13 @@ export function initArchive(): void {
 				grid.hidden = isEmpty || state.view !== "grid";
 				list.hidden = isEmpty || state.view !== "list";
 				if (!isEmpty) {
+					const cover = await loadCoverHTML();
+					if (disposed || abort.signal.aborted) return;
 					const html = visible
 						.map((book) =>
 							state.view === "grid"
-								? bookCardHTML(book)
-								: listRowHTML(book),
+								? bookCardHTML(book, cover)
+								: listRowHTML(book, cover),
 						)
 						.join("");
 					if (state.view === "grid") {
@@ -332,9 +339,10 @@ export function initArchive(): void {
 				);
 			}
 
-			function applyChange(animate = false): void {
+			async function applyChange(animate = false): Promise<void> {
 				state.shown = PAGE_SIZE;
-				render();
+				await render();
+				if (disposed || abort.signal.aborted) return;
 				if (animate) animateResults();
 				syncUrl();
 			}
@@ -382,8 +390,9 @@ export function initArchive(): void {
 					const restoreFocus = document.activeElement === button;
 					const tag = button.getAttribute("data-tag") || null;
 					state.tag = tag && tag !== "" ? tag : null;
-					applyChange(true);
-					if (restoreFocus) {
+					const restoreTagFocus = () => {
+						if (!restoreFocus || disposed || abort.signal.aborted)
+							return;
 						const nextButton = Array.from(
 							tagFilter.querySelectorAll<HTMLButtonElement>(
 								"button[data-tag]",
@@ -394,7 +403,8 @@ export function initArchive(): void {
 								(tag ?? ""),
 						);
 						nextButton?.focus();
-					}
+					};
+					void applyChange(true).then(restoreTagFocus);
 				},
 				{ signal: abort.signal },
 			);
@@ -419,7 +429,7 @@ export function initArchive(): void {
 						String(state.view === name),
 					);
 				}
-				applyChange(true);
+				void applyChange(true).catch(fail);
 			}
 			qs("#nb-view-grid", main)?.addEventListener(
 				"click",
@@ -490,7 +500,7 @@ export function initArchive(): void {
 				state.q = urlQ;
 			}
 			searchInput.value = urlQ ?? "";
-			render();
+			void render().catch(fail);
 		})
 		.catch(fail);
 }

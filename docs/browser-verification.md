@@ -112,6 +112,12 @@ Windows 11、Node.js 24.18.0、headless Chromium 151.0.7922.34 上，`test:brows
 
 ## 2026-12-26 设计 QA 书封兜底夹具随契约更新
 
+## 2026-12-26 书封生成器独立懒加载
+
+`INEFFECTIVE_DYNAMIC_IMPORT` 的既有提示来自含 SVG 生成器的 `lib/cover.ts` 被 `data/books.ts` 与 `lib/render.ts` 静态引入。书封路径规则现由 `lib/cover-path.ts` 单独持有；`render.ts` 的客户端书卡构造器通过 `CoverHTML` 接收书封构造函数，`scripts/shared.ts#loadCoverHTML()` 在首次客户端书卡重绘时导入 `lib/cover.ts`。服务端页面显式传入书封构造函数。
+
+构建验收须同时确认：`pnpm build` 不再输出该提示；`dist/_astro` 存在独立 `cover.*.js`；`main.*.js` 不含 `data-nb-cover-book`、SVG 构图函数或封面生成器。浏览器网络验收须确认首页首屏不请求该 chunk，首页换书/推荐组替换后才请求；书库重绘时才请求；图片资源失败后仍生成原书 SVG。网络观察不替代 PNG 兜底、设计 QA、严格浏览器验收及 artifact 校验。
+
 工单 #5 把图片书封的内部载荷从五个 `data-nb-*` 属性收敛为单个 `data-nb-cover-book`（五项 JSON：`id`、`title`、`author` 字符串数组、`publisher`、`year` 整数），并移除了旧五属性的读取。
 
 `scripts/nice-books-design-qa.mjs` 的「真实渲染器生成的图片书封失败后替换为原书 SVG」一组，会在详情页用 `evaluate` **按 `coverImageHTML()` 的输出形状手写夹具**（`src`、`alt`、`width`/`height`、`loading`/`decoding`、`class`、`data-nb-cover`、`data-nb-cover-book`），再由页面现有的全局错误监听完成同书兜底。这个夹具**不是**真实渲染器写出的标记：脚本没有调用 `coverImageHTML()`，五项载荷由 `JSON.stringify` 在脚本里手写。

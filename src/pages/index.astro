@@ -11,6 +11,7 @@ import {
 	bookCardHTML,
 	tagPillHTML,
 } from "../nice-books/lib/render";
+import { coverHTML } from "../nice-books/lib/cover";
 import SiteHead from "../nice-books/components/SiteHead.astro";
 import SiteHeader from "../nice-books/components/SiteHeader.astro";
 import SiteFooter from "../nice-books/components/SiteFooter.astro";
@@ -97,7 +98,7 @@ const shuffleBtnClass =
 					aria-live="polite"
 					data-ssr-book-id={ssrBook.id}
 				>
-					<Fragment set:html={heroCardHTML(ssrBook)} />
+					<Fragment set:html={heroCardHTML(ssrBook, coverHTML)} />
 				</div>
 				<p class="mt-3.5 font-nb-kai text-sm text-nb-muted">
 					今天是随机遇到的一本 —— 有眼缘就点开看看，没有，就再摇一次。<span
@@ -145,7 +146,7 @@ const shuffleBtnClass =
 				>
 					<Fragment
 						set:html={ssrGroup
-							.map((b, i) => bookCardHTML(b, i * 45))
+							.map((b, i) => bookCardHTML(b, coverHTML, i * 45))
 							.join("")}
 					/>
 				</ul>

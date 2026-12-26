@@ -23,6 +23,7 @@ pnpm install --frozen-lockfile
 pnpm check
 pnpm test:nice-books
 pnpm build
+pnpm verify:home-payload
 pnpm dev -- --port 4321
 ```
 
@@ -66,8 +67,9 @@ pnpm capture:nice-books-baseline
 - `src/nice-books/lib/render.ts` 同时生成服务端页面和客户端重绘的标记；不要在 Astro 页面中再维护第二套书卡 HTML。
 - 发布基路径由 `src/config.ts` 的 `siteConfig.basePath` 提供。内部页面、数据请求和公共资源路径使用 `sitePath()`，并与 `astro.config.mjs` 的 `base` 保持一致。
 - 书目 `coverUrl` 是书封路径：只写站内本地路径如 `/covers/01.jpg`，不含部署基路径。合法性与地址解析的唯一实现是 `src/nice-books/lib/cover.ts` 的 `isCoverPath()` 与 `resolveCoverUrl()`；后者为呈现补上且只补一次 `/nice-books`，非法输入直接抛错。`books.ts` 的 `assertBooksValid()`、`render.ts` 与单测共用这一判断，不得在别处另写路径规则或自动去前缀。
-- 书封模块 `src/nice-books/lib/cover.ts` 是书封路径与同书信息的唯一所有者。程序化书封生成器 `generateCoverSvg()` / `coverShellColor()` 只接收五项同书信息 `CoverIdentity`（`id`、`title`、`author` 字符串数组、`publisher`、`year` 首版年份整数，见 `types.ts`），不再伪造整本 `Book`；`render.ts` 的 `coverIdentityOf(book)` 是 `Book` 到 `CoverIdentity` 的唯一转换点。
-- 首页初始、刷新和首次随机重绘从 `src/nice-books/lib/home-cards.ts` 输出的 `data-nb-home-cards` 读取服务端完整书卡，客户端数据来自 `src/nice-books/data/home-books.ts`。这两条路径不得导入完整 `books.ts` 或 `cover.ts`；首页点击“换一换”时的首次换书/换组才加载 `cover.ts`，页面上的图片失败仍由全局监听惰性加载同书兜底。
+- 书封模块 `src/nice-books/lib/cover.ts` 是书封路径与同书信息的唯一所有者。程序化书封生成器 `generateCoverSvg()` / `coverShellColor()` 只接收五项同书信息 `CoverIdentity`（`id`、`title`、`author` 字符串数组、`publisher`、`year` 首版年份整数，见 `types.ts`），不再伪造整本 `Book`；`render.ts` 的 `coverIdentityOf(book)` 是 `Book` 到 `CoverIdentity` 的唯一转换点。`cover-art.ts` 只持有可复用的程序化图形和配色，不承担路径、图片载荷或浏览器加载入口。
+- 首页初始内容由 `src/pages/index.astro` 写出服务端 SSR。`src/nice-books/lib/home-cards.ts` 把 70 本候选的展示字段、程序化封面图形与初始推荐组写入 `data-nb-home-cards` 的 `gzip-base64` 载荷，浏览器换书池与推荐池直接使用这份载荷，不再静态带入完整书目。构建期编码器在 `home-payload-build.ts`，浏览器用 `DecompressionStream` 解码；解码或字段校验失败时保留 SSR，不启动首页交互。`pnpm verify:home-payload` 以实际 `dist/index.html` 核对首页 HTML 不超过 240 KB、载荷不超过 100 KB 且保留 70 本。
+- 首页初始、刷新和首次随机重绘不得请求 `cover.ts`。首次点击“换一换”或图片失败才从 `shared.ts` 动态导入同一 `cover.*.js`；换书只在已加载后重复使用。图片失败仍由全局监听生成原书 SVG。
 - 图片书封标记由 `coverImageHTML()` 写出，带共享标记 `data-nb-cover` 与单一结构化载荷 `data-nb-cover-book`（五项 JSON，无版本号）。写出端 `encodeCoverIdentity()` 负责序列化与 HTML 属性转义；读取端 `readCoverIdentity()` 校验五项（`id`/`title`/`publisher` 去空白后非空、`author` 为非空字符串数组、`year` 为 1000–3000 的整数）后直接返回同书信息对象，`coverSvgFromImage()` 据此重建原书程序化书封。载荷缺失或无效时返回 `null`，保持失败图片原样，不猜测、不借用其他书。**不得**重新引入 `data-nb-id`/`title`/`author`/`publisher`/`year` 五属性，或按 ` · ` 拼接再拆分作者的旧接口。
 - `src/nice-books/scripts/main.ts` 负责三页共享初始化；页面进入时响应 `astro:page-load`，离页时由共享清理器响应 `astro:before-swap`，保持 Swup 切页、后退和请求/动画清理行为。
 - `src/nice-books/styles/books.css` 与 `tailwind.config.cjs` 独立维护 Nice Books 样式。设计 token 和页面约定见 [`docs/nice-books-design.md`](docs/nice-books-design.md)。

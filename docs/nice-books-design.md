@@ -38,6 +38,8 @@
 
 书封内部的唯一所有者是 `lib/cover.ts`：程序化生成器只接收五项**同书信息**（`CoverIdentity`：`id`、`title`、`author` 字符串数组、`publisher`、`year` 首版年份整数），既不读简介、荐语、摘抄、标签、推荐位，也不读 `coverUrl` 或版次文案。图片书封由 `coverImageHTML()` 写出共享标记 `data-nb-cover` 与单一载荷 `data-nb-cover-book`，`render.ts` 只保留 Book3D 外壳并把内部内容交给书封模块。全局错误监听只识别 `data-nb-cover`，在首次图片失败时惰性动态导入书封模块，由它解析并校验载荷后重建同书 SVG；载荷缺失或无效时保持失败图片原样，不猜测、不借用其他书。共享 render 字符串构造器同时服务 SSR 与客户端；独立壳与 Book/data.json/访问级随机/Pagefind 忽略语义保持。GSAP仅用于 books 主书时间线，其余反馈CSS/原生动画。页面替换前统一取消活动动画、请求与延时，初始化仍经共享入口和 `astro:page-load`。浏览器减少动态效果时取消位移、倾斜和级联延时；hover仅在精确指针生效。无 WebGL、滚动劫持或常驻漂浮。
 
+首页的服务端首屏与客户端换书共享 `render.ts` 的 Hero/卡片构造器。`home-cards.ts` 只保存展示字段、封面图形和推荐组 ID，保留 70 本候选，避免完整 Hero 与卡片字符串重复；`index.astro` 用 gzip 载荷压缩，浏览器首屏仍展示 SSR 内容。首次点击“换一换”加载同一 `cover.*.js` 并更新 SSR 对应卡片，初始与首次随机重绘均不请求该模块。gzip 损坏或结构校验失败时保持 SSR，不显示生成器。首页 HTML 的验收上限为 240 KB；`verify:home-payload` 读取实际构建产物核算体积与 70 本候选。
+
 ## 原博客迁移前验收记录（历史数据，不代表本仓库本轮验收）
 
 原博客仓库于 2026-10-30 记录：45项单测、1239项Book3D几何QA、56项smoke和65项设计QA通过。该记录属于源仓库迁移前历史，不构成本项目的本地或线上验收证据；完整历史保存在[源仓库历史索引](https://github.com/CaiYan12/caiyan12.github.io/blob/550c3da9d0808cf3d55f8c2aa53b8b29fc520e19/docs/history/history.md)。

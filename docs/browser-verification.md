@@ -116,7 +116,7 @@ Windows 11、Node.js 24.18.0、headless Chromium 151.0.7922.34 上，`test:brows
 
 ## 2026-12-26 首页初始加载不取书封生成器
 
-首页初始加载和刷新由真实浏览器网络记录验证，要求 `cover.*.js` 请求数为零；首次点击“换一换”后要求该模块只请求一次，推荐组在首次主书换书后不重复请求。Smoke 使用本地构建预览中的 `dist/_astro/cover.*.js` 文件名核对请求，严格浏览器报告写入 `coverRequests`，当前 10/10 项通过、两次首页直达/刷新均无生成器请求、首次换书请求 1 次。这些检查不替代同书图片失败、设计 QA、几何 QA 或 Pages 产物校验。服务端卡片载荷与浏览器的完整输出必须通过 `home-cards.test.ts` 与现有渲染单测；首页窄数据不得引入完整 `books.ts` 或 `cover.ts`。
+首页初始加载和刷新由真实浏览器网络记录验证，要求 `cover.*.js` 请求数为零；首次点击“换一换”后要求该模块只请求一次，推荐组在首次主书换书后不重复请求。Smoke 使用本地构建预览中的 `dist/_astro/cover.*.js` 文件名核对请求，严格浏览器报告写入 `coverRequests`。该阶段当时的 10/10 结果属于 `848087d` 的完整字符串载荷实现，已被下方 2026-12-26 的 gzip 验收取代。服务端卡片载荷与浏览器输出必须通过 `home-cards.test.ts` 与现有渲染单测；首页客户端不得引入完整 `books.ts` 或 `cover.ts`。
 
 `INEFFECTIVE_DYNAMIC_IMPORT` 的既有提示来自含 SVG 生成器的 `lib/cover.ts` 被 `data/books.ts` 与 `lib/render.ts` 静态引入。书封路径规则现由 `lib/cover-path.ts` 单独持有；`render.ts` 的客户端书卡构造器通过 `CoverHTML` 接收书封构造函数，`scripts/shared.ts#loadCoverHTML()` 在首次客户端书卡重绘时导入 `lib/cover.ts`。服务端页面显式传入书封构造函数。
 
@@ -125,6 +125,14 @@ Windows 11、Node.js 24.18.0、headless Chromium 151.0.7922.34 上，`test:brows
 工单 #5 把图片书封的内部载荷从五个 `data-nb-*` 属性收敛为单个 `data-nb-cover-book`（五项 JSON：`id`、`title`、`author` 字符串数组、`publisher`、`year` 整数），并移除了旧五属性的读取。
 
 `scripts/nice-books-design-qa.mjs` 的「真实渲染器生成的图片书封失败后替换为原书 SVG」一组，会在详情页用 `evaluate` **按 `coverImageHTML()` 的输出形状手写夹具**（`src`、`alt`、`width`/`height`、`loading`/`decoding`、`class`、`data-nb-cover`、`data-nb-cover-book`），再由页面现有的全局错误监听完成同书兜底。这个夹具**不是**真实渲染器写出的标记：脚本没有调用 `coverImageHTML()`，五项载荷由 `JSON.stringify` 在脚本里手写。
+
+## 2026-12-26 首页 gzip 载荷与失效回退
+
+`home-cards.ts` 以 `data-nb-home-cards`、`data-encoding="gzip-base64"` 保存 70 本展示字段与程序化封面，首页换书池直接取用同一份载荷。Node 构建编码器只在 `home-payload-build.ts` 引入 `node:zlib`；浏览器 `shared.ts` 用 `DecompressionStream("gzip")`。解码、JSON 或字段校验失败时返回 `null`，`home.ts` 不设置初始化守卫，服务端 Hero 与六张推荐卡继续显示。
+
+本地最终构建产物 `dist/index.html` 为 60562 bytes，压缩载荷 20684 bytes；`pnpm verify:home-payload` 读取实际产物，门槛为首页 HTML ≤ 240 KB、载荷 ≤ 100 KB、候选恰为 70 本且 ID 去重。`home-cards.test.ts` 对全部 70 本逐本比较服务器生成的 Hero 与推荐卡，覆盖短标题竖排。Smoke 为 95/95：首页直达、刷新及首轮随机重绘请求 `cover.*.js` 为 0，首次换书 1 次，随后换组 0 次；`pnpm qa:nice-books-browser` 为 11/11，包含通过 Playwright 改写文档载荷的损坏 gzip 检查，结果保留《百年孤独》与六张推荐卡，`data-nb-init` 不存在，且生成器请求为 0。当前报告位于 `output/nice-books-browser/2026-12-26T10-00-50.482Z/report.json`。
+
+该次设计 QA 为 71/71，覆盖真实数据图片失败后的原书 SVG 恢复；几何 QA 1507/1507、404 QA 25/25、浏览器工具 34/34，Pages artifact 通过。构建日志未出现 `INEFFECTIVE_DYNAMIC_IMPORT`，`main.*.js` 不含 `data-nb-cover-book`。以上是本地构建预览验收，生产 Pages 须在后续部署后另行关联 SHA 与运行。
 
 之所以无法由真实渲染器的输出形状自然得到：详情页由服务端按 `books.ts` 直接写出程序化 SVG，不读 `data.json`，因此拦截 `data.json` 的 `coverUrl` 只影响书库页；详情页的后台脚本也不会挂到该路由上，无法在详情页原生渲染图片书封。所以夹具只在详情页手工注入，用于验证「页面现有全局监听 + 书封模块」这条兜底链路本身。
 

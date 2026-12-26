@@ -17,22 +17,6 @@ export interface CoverIdentity {
 	year: number;
 }
 
-/**
- * 首页客户端需要的书籍数据子集；不包含书库搜索、标签和封面配置。
- * 首页换书只依赖这里，避免浏览器加载整份书库数据。
- */
-export interface HomeBook {
-	id: string;
-	title: string;
-	author: string[];
-	publisher: string;
-	firstEdition: FirstEdition;
-	description: string;
-	recommendationReason: string;
-	coverUrl: string | null;
-	featured: boolean;
-}
-
 export interface Book {
 	/** 藏书编号，两位数字符串；URL 为 /nice-books/:id/ */
 	id: string;

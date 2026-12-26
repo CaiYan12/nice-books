@@ -14,7 +14,7 @@ import { initArchive } from "./archive";
 function init(): void {
 	syncHeaderNav(); // 页眉在 swup 容器外：切页后立即重算高亮（含详情页归入书库分支）
 	bindCoverFallback();
-	initHome();
+	void initHome();
 	initArchive();
 }
 

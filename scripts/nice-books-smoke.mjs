@@ -498,8 +498,8 @@ try {
 	check(
 		"级联入场（--d 递增 animation-delay）",
 		staggered.length === 2 &&
-			staggered[0] === "0s" &&
-			staggered[1] === "0.045s",
+			staggered[0] === "0.045s" &&
+			staggered[1] === "0.09s",
 		`delays=${staggered.join(",")}`,
 	);
 

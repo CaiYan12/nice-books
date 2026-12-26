@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { chromium } from "playwright";
@@ -20,6 +20,9 @@ const coverName = (await readdir(resolve("dist/_astro"))).find((name) =>
 	/^cover\.[^.]+\.js$/.test(name),
 );
 assert.ok(coverName, "built cover module is missing");
+const homeHtml = await readFile(resolve("dist/index.html"));
+const homeHtmlBytes = homeHtml.byteLength;
+assert.ok(homeHtmlBytes <= 240 * 1024, "首页 HTML 超过 240 KB");
 const output = resolve(
 	"output/nice-books-browser",
 	new Date().toISOString().replaceAll(":", "-"),
@@ -28,6 +31,7 @@ await mkdir(output, { recursive: true });
 const report = {
 	startedAt: new Date().toISOString(),
 	base: base.href,
+	homeHtmlBytes,
 	checks: [],
 	fonts: [],
 	navigation: [],
@@ -158,6 +162,44 @@ try {
 		} finally {
 			resources.stop();
 			await interactionPage.close();
+		}
+	});
+	await check("damaged gzip payload preserves SSR without cover generator", async () => {
+		const damagedPage = await context.newPage();
+		const resources = observeResources(damagedPage);
+		try {
+			await damagedPage.route("**/nice-books/", async (route) => {
+				if (route.request().resourceType() !== "document")
+					return route.continue();
+				const response = await route.fetch();
+				const body = (await response.text()).replace(
+					/(data-nb-home-cards data-encoding="gzip-base64">)[^<]+/,
+					"$1damaged-gzip-payload",
+				);
+				await route.fulfill({ response, body });
+			});
+			await damagedPage.goto(base.href, { waitUntil: "domcontentloaded" });
+			await waitForPage(damagedPage, {
+				url: base.href,
+				selector: "#nb-hero .hero-title",
+			});
+			await damagedPage.waitForTimeout(500);
+			const ssr = await damagedPage.evaluate(() => ({
+				initialized:
+					document.querySelector("#nb-books-main")?.hasAttribute("data-nb-init") ??
+					false,
+				title: document.querySelector("#nb-hero .hero-title")?.textContent?.trim(),
+				cards: document.querySelectorAll("#nb-featured-grid > li").length,
+			}));
+			const damaged = coverRequestProof(resources.names, coverName);
+			assert.equal(ssr.initialized, false, JSON.stringify(ssr));
+			assert.equal(ssr.title, "百年孤独", JSON.stringify(ssr));
+			assert.equal(ssr.cards, 6, JSON.stringify(ssr));
+			assert.equal(damaged.count, 0, JSON.stringify(damaged));
+			report.coverRequests.damagedPayload = { ...damaged, ssr };
+		} finally {
+			resources.stop();
+			await damagedPage.close();
 		}
 	});
 	await page.goto(new URL("01/", base).href, {

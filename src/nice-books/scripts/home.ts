@@ -3,27 +3,31 @@
  * 主书使用按需加载的 GSAP 双阶段时间线；其余反馈由 CSS/WAAPI 负责。
  */
 
-import { homeBooks, featuredHomeBooks } from "../data/home-books";
 import { pickOne, sampleUnique } from "../lib/random";
-import { bookCardHTML } from "../lib/render";
 import {
 	bindShuffle,
-	coverModuleLoaded,
-	loadCoverHTML,
+	homeCoverLoaded,
+	loadHomeCover,
 	prefersReducedMotion,
 	readHomeCards,
 	registerPageCleanup,
 	qs,
 } from "./shared";
-import type { HomeCard } from "./shared";
 import {
-	setCardDelay,
-	stampRecommendationCount,
+	cardShellFor,
+	heroFor,
+	type HomeCardRecord,
 } from "../lib/home-cards";
 
 const FEATURED_COUNT = 6;
 const HERO_ROTATION = -1.4;
 type Gsap = (typeof import("gsap"))["gsap"];
+
+const cardPool = (cards: readonly HomeCardRecord[]): HomeCardRecord[] =>
+	cards.slice();
+
+const featuredPool = (cards: readonly HomeCardRecord[]): HomeCardRecord[] =>
+	cards.filter((card) => card.f);
 
 function heroParts(root: HTMLElement): {
 	book: HTMLElement | null;
@@ -51,7 +55,7 @@ function loadGsap(): Promise<Gsap> {
 	return import("gsap").then((module) => module.gsap ?? module.default);
 }
 
-export function initHome(): void {
+export async function initHome(): Promise<void> {
 	const main = qs<HTMLElement>("#nb-books-main");
 	if (!main || main.dataset.nbInit) return;
 	const heroCandidate = qs<HTMLElement>("#nb-hero", main);
@@ -59,10 +63,10 @@ export function initHome(): void {
 	if (!heroCandidate || !gridCandidate) return;
 	const heroWrap = heroCandidate;
 	const grid = gridCandidate;
-	const cards = readHomeCards(main);
-	if (!cards) return;
+	const cards = await readHomeCards(main);
+	if (!cards || main.dataset.nbInit) return;
 	(window as Window & { __nbCoverLoaded?: () => boolean }).__nbCoverLoaded =
-		coverModuleLoaded;
+		homeCoverLoaded;
 	main.dataset.nbInit = "1";
 
 	const abort = new AbortController();
@@ -76,27 +80,22 @@ export function initHome(): void {
 	let groupAnimations: Animation[] = [];
 
 	const ssrBookId = heroWrap.dataset.ssrBookId ?? null;
-	const ssrGroupIds = (grid.dataset.ssrGroupIds ?? "")
-		.split(",")
-		.filter(Boolean);
+	const ssrGroupIds = cards.groupIds;
 	let currentId: string | null = ssrBookId;
 	let swapCount = 0;
 	let group: string[] = ssrGroupIds;
-	let coverPrimed = false;
 	let firstShuffle = true;
+	const homeCards = cardPool(cards.cards);
+	const featuredCards = featuredPool(cards.cards);
 
-	function cardFor(bookId: string): HomeCard | null {
-		return cards!.get(bookId) ?? null;
-	}
-
-	function heroMarkup(card: HomeCard): string {
-		return stampRecommendationCount(card.hero, swapCount);
+	function cardFor(bookId: string): HomeCardRecord | null {
+		return homeCards.find((card) => card.id === bookId) ?? null;
 	}
 
 	function renderHero(bookId: string): void {
 		const card = cardFor(bookId);
 		if (!card || disposed) return;
-		heroWrap.innerHTML = heroMarkup(card);
+		heroWrap.innerHTML = heroFor(card, swapCount);
 		currentId = card.id;
 	}
 
@@ -269,26 +268,26 @@ export function initHome(): void {
 	async function shuffleHero(): Promise<void> {
 		if (swapping || disposed) return;
 		swapping = true;
+		// 首次换书的文字更新早于 GSAP 收尾；从点击起就预取同一书封模块。
+		const coverReady = loadHomeCover().catch(() => null);
 		const next = firstShuffle
-			? homeBooks.find((book) => book.id !== ssrBookId)!
-			: pickOne(homeBooks, currentId);
+			? homeCards.find((card) => card.id !== ssrBookId)!
+			: pickOne(homeCards, currentId);
 		firstShuffle = false;
 		swapCount += 1;
 		try {
 			if (prefersReducedMotion()) {
 				renderHero(next.id);
 				const token = heroRun;
-				void loadCoverHTML().then(
-					(cover) => {
+				void loadHomeCover().then(
+					() => {
 						if (!disposed && token === heroRun) renderHero(next.id);
 					},
 					() => undefined,
 				);
 				return;
 			}
-			const gsap = await getGsap();
-			coverPrimed = true;
-			void loadCoverHTML();
+			const [gsap] = await Promise.all([getGsap(), coverReady]);
 			if (!disposed) await swapHero(next.id, gsap);
 		} catch (error) {
 			console.warn("[nice-books] 主书动效不可用，直接替换：", error);
@@ -300,31 +299,15 @@ export function initHome(): void {
 
 	async function renderGroup(
 		groupIds: string[],
-		withStagger: boolean,
-		loadCoverWhenNeeded = false,
+		spread: boolean,
 	): Promise<void> {
 		const run = groupRun;
-		const cover = coverPrimed
-			? await loadCoverHTML()
-			: loadCoverWhenNeeded
-				? await loadCoverHTML()
-				: null;
 		if (disposed || abort.signal.aborted || run !== groupRun) return;
 		grid.innerHTML = groupIds
 			.map((id, i) => {
 				const card = cardFor(id);
 				if (!card) return "";
-				if (!withStagger) return card.card;
-				if (cover) {
-					const book = featuredHomeBooks.find((b) => b.id === id);
-					if (book)
-						return bookCardHTML(
-							{ ...book, tags: [], excerpts: [] },
-							cover,
-							i * 45,
-						);
-				}
-				return setCardDelay(card.card, i);
+				return cardShellFor(card, spread && i > 0 ? i * 45 : undefined);
 			})
 			.join("");
 		group = groupIds;
@@ -335,12 +318,11 @@ export function initHome(): void {
 		for (const animation of grid.getAnimations({ subtree: true }))
 			animation.cancel();
 		groupAnimations = [];
-		const next = sampleUnique(featuredHomeBooks, FEATURED_COUNT, group);
+		const next = sampleUnique(featuredCards, FEATURED_COUNT, group);
 		if (prefersReducedMotion()) {
 			await renderGroup(
 				next.map((b) => b.id),
 				false,
-				true,
 			);
 			return;
 		}
@@ -364,11 +346,33 @@ export function initHome(): void {
 			groupAnimations.map((animation) => animation.finished),
 		);
 		if (disposed || token !== groupRun) return;
-		await renderGroup(
-			next.map((b) => b.id),
-			true,
-			true,
-		);
+		// 只重绘卡片内容与延迟；保留旧节点的入场动画，避免首卡重播。
+		next.forEach((record, index) => {
+			const current = grid.children[index];
+			const nextMarkup = cardShellFor(
+				record,
+				index > 0 ? index * 45 : undefined,
+			);
+			if (!current) {
+				grid.insertAdjacentHTML("beforeend", nextMarkup);
+				return;
+			}
+			const parser = new DOMParser().parseFromString(
+				nextMarkup,
+				"text/html",
+			);
+			const replacement = parser.querySelector("li");
+			if (!replacement) return;
+			current.className = replacement.className;
+			(current as HTMLElement).style.setProperty(
+				"--d",
+				replacement.style.getPropertyValue("--d"),
+			);
+			if (current.innerHTML !== replacement.innerHTML) {
+				current.innerHTML = replacement.innerHTML;
+			}
+		});
+		group = next.map((b) => b.id);
 		if (disposed || token !== groupRun) return;
 		groupAnimations = grid.getAnimations({ subtree: true });
 		await Promise.allSettled(
@@ -377,10 +381,10 @@ export function initHome(): void {
 		groupAnimations = [];
 	}
 
-	const first = pickOne(homeBooks, ssrBookId);
+	const first = pickOne(homeCards, ssrBookId);
 	renderHero(first.id);
 	void renderGroup(
-		sampleUnique(featuredHomeBooks, FEATURED_COUNT, ssrGroupIds).map(
+		sampleUnique(featuredCards, FEATURED_COUNT, ssrGroupIds).map(
 			(b) => b.id,
 		),
 		true,

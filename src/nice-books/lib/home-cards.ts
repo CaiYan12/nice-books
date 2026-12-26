@@ -1,105 +1,177 @@
-/**
- * 首页卡片载荷：服务端保存每本书的完整首页标记和复用模板。
- * 浏览器只消费字符串；书封生成器仍在用户操作或图片失败时另行加载。
- */
-import type { Book } from "../types";
-import { bookCardHTML, heroCardHTML } from "./render";
-import type { CoverHTML } from "./cover";
+/** 首页卡片载荷：去重后的书目字段、封面数据与推荐组 ID。 */
+import type { Book, CoverIdentity } from "../types";
+import type { HomeCoverArt, HomePayloadCodec } from "./home-cover";
+import { bookCardHTML, heroCardHTML, type CoverHTML } from "./render";
 
-export interface HomeCardRecord {
-	id: string;
-	/** 首页初始、首次随机与后续换书需要的完整 Hero。 */
-	hero: string;
-	/** 推荐组整组替换需要的完整卡片外壳。 */
-	card: string;
-}
+export type { HomeCoverArt } from "./home-cover";
 
 export const HOME_CARDS_ATTRIBUTE = "data-nb-home-cards";
 
-export function heroCardFor(book: Book, cover: CoverHTML): string {
-	return heroCardHTML(book, cover);
+export interface HomeCardRecord {
+	id: string;
+	t: string;
+	a: string[];
+	p: string;
+	y: number;
+	e: string;
+	d: string;
+	r: string;
+	f: boolean;
+	g: string[];
+	c: HomeCoverArt;
 }
 
-export function stampRecommendationCount(
-	hero: string,
-	swapCount: number,
-): string {
-	if (swapCount === 0) return hero;
-	const marker =
-		'<span class="opacity-80">· 本次已换 0 次</span>';
-	const replacement = `<span class="opacity-80">· 本次已换 ${swapCount} 次</span>`;
-	return hero.includes(marker)
-		? hero.replace(marker, replacement)
-		: hero.replace(/<\/p>/, ` ${replacement}</p>`);
+export interface HomeCardPayload {
+	cards: HomeCardRecord[];
+	groupIds: string[];
 }
 
-export function setCardDelay(card: string, index: number): string {
-	if (index === 0) return card;
-	return card.replace(
-		/(<li\b[^>]*)(>)/,
-		(_match: string, opening: string, closing: string) =>
-			opening.includes("nb-stagger")
-				? _match
-				: `${opening} nb-stagger" style="--d:${index * 45}ms"${closing}`,
-	);
+export function cardShellFor(record: HomeCardRecord, delayMs?: number): string {
+	return bookCardHTML(bookFor(record), coverFor(record), delayMs);
 }
 
-export function readHomeCards(text: string): HomeCardRecord[] | null {
-	const source = text.startsWith("&") ? decodeEntities(text) : text;
-	let payload: unknown;
-	try {
-		payload = JSON.parse(source);
-	} catch {
-		return null;
-	}
-	if (typeof payload !== "object" || payload === null) return null;
-	const entries = (payload as { cards?: unknown }).cards;
-	if (!Array.isArray(entries)) return null;
-	const cards: HomeCardRecord[] = [];
-	const ids = new Set<string>();
-	for (const entry of entries) {
-		if (typeof entry !== "object" || entry === null) return null;
-		const { id, hero, card } = entry as Record<string, unknown>;
-		if (
-			typeof id !== "string" ||
-			typeof hero !== "string" ||
-			!hero ||
-			typeof card !== "string" ||
-			!card ||
-			ids.has(id)
-		)
-			return null;
-		ids.add(id);
-		cards.push({ id, hero, card });
-	}
-	return cards;
+export function heroFor(record: HomeCardRecord, swapCount = 0): string {
+	return heroCardHTML(bookFor(record), coverFor(record), swapCount);
 }
 
-function decodeEntities(value: string): string {
-	return value
-		.replace(/&#39;/g, "'")
-		.replace(/&quot;/g, '"')
-		.replace(/&gt;/g, ">")
-		.replace(/&lt;/g, "<")
-		.replace(/&amp;/g, "&");
+function bookFor(record: HomeCardRecord): Book {
+	return {
+		id: record.id,
+		title: record.t,
+		author: record.a,
+		publisher: record.p,
+		firstEdition: { year: record.y, edition: record.e },
+		coverUrl: null,
+		description: record.d,
+		recommendationReason: record.r,
+		excerpts: [],
+		tags: record.g,
+		featured: record.f,
+	};
+}
+
+function coverFor(record: HomeCardRecord): CoverHTML {
+	const art = record.c;
+	return {
+		inner: () =>
+			`<svg viewBox="0 0 300 450" role="img" aria-label="《${escapeMarkup(record.t)}》封面"><rect x="0" y="0" width="300" height="450" fill="${art.k}"/>${art.b}${art.t}<line x1="112" y1="350" x2="188" y2="350" stroke="${art.a}" stroke-width="2" opacity=".85"/><text x="150" y="378" class="cv-meta cv-author" font-size="13.5" fill="${art.g}" opacity="1" text-anchor="middle">${escapeMarkup(record.a.join(" · "))}</text><text x="150" y="414" class="cv-meta cv-imprint" font-size="13" letter-spacing=".5" fill="${art.g}" opacity="1" text-anchor="middle">${escapeMarkup(`${record.p} · ${record.y}`)}</text></svg>`,
+		shellColorStyle: () => `--book-cover-color:${art.k}`,
+	};
 }
 
 export function homeCardsFor(
 	books: readonly Book[],
-	cover: CoverHTML,
-): readonly HomeCardRecord[] {
-	return books.map((book) => ({
-		id: book.id,
-		hero: heroCardFor(book, cover),
-		card: bookCardHTML(book, cover),
-	}));
+	art: (book: CoverIdentity) => HomeCoverArt,
+): HomeCardPayload {
+	return {
+		cards: books.map((book) => {
+			const source = art({
+				id: book.id,
+				title: book.title,
+				author: book.author,
+				publisher: book.publisher,
+				year: book.firstEdition.year,
+			});
+			return {
+				id: book.id,
+				t: book.title,
+				a: book.author,
+				p: book.publisher,
+				y: book.firstEdition.year,
+				e: book.firstEdition.edition,
+				d: book.description,
+				r: book.recommendationReason,
+				f: book.featured,
+				g: book.tags,
+				c: source,
+			};
+		}),
+		groupIds: books
+			.filter((book) => book.featured)
+			.slice(0, 6)
+			.map((book) => book.id),
+	};
 }
 
-/** 把载荷放入首页；浏览器不会执行 application/json。 */
-export function homeCardsScript(cards: readonly HomeCardRecord[]): string {
-	const payload = JSON.stringify({ cards });
-	const escaped = payload
-		.replaceAll("<", "\\u003c")
-		.replaceAll("&", "\\u0026");
-	return `<script type="application/json" ${HOME_CARDS_ATTRIBUTE}>${escaped}</script>`;
+export function homeCardsScript(
+	payload: HomeCardPayload,
+	codec: HomePayloadCodec,
+): string {
+	const data = JSON.stringify(payload);
+	const base64 = codec.encode(data);
+	return `<script type="application/json" data-nb-home-cards data-encoding="gzip-base64">${base64}</script>`;
+}
+
+export async function decodeHomeCards(
+	node: HTMLElement,
+	codec: HomePayloadCodec,
+): Promise<HomeCardPayload | null> {
+	if (node.getAttribute("data-encoding") !== "gzip-base64") return null;
+	try {
+		return readHomeCards(await codec.decode(node.textContent?.trim() ?? ""));
+	} catch {
+		return null;
+	}
+}
+
+export function readHomeCards(text: string): HomeCardPayload | null {
+	let payload: unknown;
+	try {
+		payload = JSON.parse(text);
+	} catch {
+		return null;
+	}
+	if (typeof payload !== "object" || payload === null) return null;
+	const data = payload as Partial<HomeCardPayload>;
+	if (
+		!Array.isArray(data.cards) ||
+		!Array.isArray(data.groupIds) ||
+		!data.groupIds.every((id) => typeof id === "string")
+	)
+		return null;
+	const ids = new Set<string>();
+	for (const card of data.cards) {
+		if (
+			typeof card !== "object" ||
+			card === null ||
+			typeof card.id !== "string" ||
+			!card.id ||
+			typeof card.t !== "string" ||
+			!card.t ||
+			!Array.isArray(card.a) ||
+			card.a.length === 0 ||
+			!card.a.every((author) => typeof author === "string") ||
+			typeof card.p !== "string" ||
+			typeof card.y !== "number" ||
+			typeof card.e !== "string" ||
+			typeof card.d !== "string" ||
+			!card.d ||
+			typeof card.r !== "string" ||
+			!card.r ||
+			typeof card.f !== "boolean" ||
+			!Array.isArray(card.g) ||
+			!card.g.every((tag) => typeof tag === "string") ||
+			typeof card.c !== "object" ||
+			card.c === null ||
+			typeof card.c.k !== "string" ||
+			typeof card.c.g !== "string" ||
+			typeof card.c.a !== "string" ||
+			typeof card.c.b !== "string" ||
+			typeof card.c.t !== "string" ||
+			!card.c.t ||
+			ids.has(card.id)
+		)
+			return null;
+		ids.add(card.id);
+	}
+	return data as HomeCardPayload;
+}
+
+function escapeMarkup(value: string): string {
+	return String(value ?? "")
+		.replaceAll("&", "&amp;")
+		.replaceAll("<", "&lt;")
+		.replaceAll(">", "&gt;")
+		.replaceAll('"', "&quot;")
+		.replaceAll("'", "&#39;");
 }
